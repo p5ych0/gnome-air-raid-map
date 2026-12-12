@@ -4,9 +4,9 @@
 // at the sizes of tests/render-fixtures.js and at 1280x720 and 1366x768.
 import GLib from 'gi://GLib';
 import Cairo from 'cairo';
-import {test, run, assertTrue, assertDeepEqual} from '../lib/assert.js';
+import {test, run, assertEqual, assertTrue, assertDeepEqual} from '../lib/assert.js';
 import {project, prepareGeometry} from '../../core/mapdata.js';
-import {mapTransform, toScreen} from '../../core/render.js';
+import {mapTransform, toScreen, LABEL_OUTLINE_JOIN} from '../../core/render.js';
 import {Canvas2D} from '../../core/canvas.js';
 import {pictureLayout, parseDisplayOverride} from '../../core/layout.js';
 
@@ -59,7 +59,8 @@ function squares(points) {
     }))});
 }
 
-// The ink box of each label as drawMap draws it, with half of the 3 px outline. The
+// The ink box of each label as drawMap draws it, with half of the 3 px outline. Half the
+// line width is the reach of the outline only with round joins (see the test below). The
 // labels have one font, so the vertical offset of the text from its point is the same
 // for each label, and the boxes leave it out.
 function labelBoxes(regions, bounds, size) {
@@ -96,6 +97,10 @@ function overlaps(boxes) {
     }
     return found;
 }
+
+test('the label outline has round joins', () => {
+    assertEqual(LABEL_OUTLINE_JOIN, 'round');
+});
 
 test('no two oblast labels overlap at the recorded label points', () => {
     const regions = squares(POINTS).regions;

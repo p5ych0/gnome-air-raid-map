@@ -15,6 +15,10 @@ const MARGIN = 64;
 const MARGIN_LEFT = 96;
 const LIST_SPACING = 5;
 const LIST_GAP = 10;
+// The joins of the label outline. A round join reaches half the line width from the
+// glyph; a miter join reaches further at sharp corners. tests/unit/test-labels.js
+// measures the label boxes with half the line width.
+export const LABEL_OUTLINE_JOIN = 'round';
 
 // Rows of [text, color, underline] pieces. All text is plain; nothing is parsed as markup.
 const LEGEND = [['● ', '#cf4655'], ['Червоний рівень ', MUTED], ['● ', '#c69235'], ['Жовтий рівень ', MUTED],
@@ -188,6 +192,7 @@ function drawMap(ctx, geometry, view, w, h) {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineWidth = 3;
+    ctx.lineJoin = LABEL_OUTLINE_JOIN;
     for (const region of oblasts.regions) {
         if (region.key === 'м. київ' || region.key === 'севастополь') continue;
         const [x, y] = toScreen(t, region.center);
