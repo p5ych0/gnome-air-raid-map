@@ -14,11 +14,14 @@ export function startServer(routes, {port = 0} = {}) {
     const hits = new Map();
     // 304 answers to a matching If-None-Match, per path.
     const notModified = new Map();
+    // The If-None-Match header of each request, per path (null: no header).
+    const ifNoneMatch = new Map();
     // Delayed requests that wait for an answer now, and the most at one time.
     let waiting = 0, maxWaiting = 0;
     const server = new Soup.Server();
     server.add_handler(null, (srv, msg, path) => {
         hits.set(path, (hits.get(path) || 0) + 1);
+        ifNoneMatch.set(path, [...ifNoneMatch.get(path) ?? [], msg.get_request_headers().get_one('If-None-Match')]);
         let route = table.get(path);
         if (typeof route === 'function') route = route(path);
         if (!route) {
@@ -62,6 +65,7 @@ export function startServer(routes, {port = 0} = {}) {
         base: `http://127.0.0.1:${uri.get_port()}`,
         hits,
         notModified,
+        ifNoneMatch,
         get maxWaiting() {
             return maxWaiting;
         },

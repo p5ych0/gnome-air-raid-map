@@ -58,20 +58,24 @@ function loadValid(path) {
     }
 }
 
-// The metadata entry of a file holds only the ETag and the check time. Other fields of an
-// older file are not written back.
-const entryOf = known => ({etag: known.etag, checkedAt: known.checkedAt});
+// The metadata entry of a file holds only the ETag, the check time and the SHA-256 of the
+// file text. Other fields of an older file are not written back.
+const entryOf = known => ({etag: known.etag, checkedAt: known.checkedAt, sha256: known.sha256});
 
 // Returns {geometry, version, entry, changed, warning}. warning is the error of a
 // cache write that failed, the error of an invalid 200 answer, or ''.
 async function loadOne(session, url, path, entry, now) {
     const cached = loadValid(path);
-    const known = cached && entry && typeof entry.etag === 'string' ? entry : null;
+    // The entry applies only to the file that has its hash: the file can change without
+    // its entry (a failed metadata write, or a stop between the two writes, #14). Without a
+    // match, the request has no ETag and the check time is not used. An entry of an older
+    // format has no hash: it gets one unconditional request, and then a hash.
+    const known = cached && entry && typeof entry.etag === 'string' && entry.sha256 === cached.version ? entry : null;
     if (cached && known && typeof known.checkedAt === 'number' &&
         now - known.checkedAt >= 0 && now - known.checkedAt < MAX_CACHE_AGE_MS)
         return {geometry: cached.geometry, version: cached.version, entry: entryOf(known), changed: false, warning: ''};
     // The entry for the file on disk now.
-    const kept = known ? entryOf(known) : {etag: '', checkedAt: 0};
+    const kept = known ? entryOf(known) : {etag: '', checkedAt: 0, sha256: cached ? cached.version : ''};
     // A failed request or an invalid download keeps a valid cached file. After an
     // invalid 200 answer, the check time moves to now: the server answered, so the
     // next download comes after MAX_CACHE_AGE_MS, not at the next run. The invalid
@@ -80,7 +84,7 @@ async function loadOne(session, url, path, entry, now) {
     const keepCache = (error, answered) => {
         if (!cached) throw error;
         return {geometry: cached.geometry, version: cached.version,
-            entry: answered ? {etag: kept.etag, checkedAt: now} : kept, changed: answered,
+            entry: answered ? {...kept, checkedAt: now} : kept, changed: answered,
             warning: answered ? error.message : ''};
     };
     let result;
@@ -92,7 +96,7 @@ async function loadOne(session, url, path, entry, now) {
     // getJson sends If-None-Match only with a non-empty ETag. Any other 304 is a failed request.
     if (result.status === 304 && cached && known && known.etag)
         return {geometry: cached.geometry, version: cached.version,
-            entry: {etag: known.etag, checkedAt: now}, changed: true, warning: ''};
+            entry: {...entryOf(known), checkedAt: now}, changed: true, warning: ''};
     if (result.status === 304) return keepCache(new Error('Unexpected HTTP 304'), false);
     let geometry;
     try {
@@ -109,7 +113,7 @@ async function loadOne(session, url, path, entry, now) {
         // the entry of the file on disk: the new ETag must not point to old content.
         return {geometry, version, entry: kept, changed: false, warning: e.message};
     }
-    return {geometry, version, entry: {etag: result.etag || '', checkedAt: now}, changed: true, warning: ''};
+    return {geometry, version, entry: {etag: result.etag || '', checkedAt: now, sha256: version}, changed: true, warning: ''};
 }
 
 // Returns {geometry, version, warnings}. warnings has one line for each cache
