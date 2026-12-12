@@ -75,13 +75,24 @@ test('the labels of Хмельницька and Тернопільська, and o
     }
 });
 
-// The centroid of the crescent of Одеська is outside the oblast. A fixed offset moves the
-// label point into it; the real-geometry test below checks the result.
-test('the label point of Одеська moves by its fixed offset', () => {
-    const [moved] = squares({'одеська': [29.864, 46.7487]}).regions;
-    const [plain] = squares({'test': [29.864, 46.7487]}).regions;
-    const offset = [moved.center[0] - plain.center[0], moved.center[1] - plain.center[1]];
-    assertDeepEqual(offset.map(v => Math.round(v * 1000) / 1000), [0.4, -0.4]);
+// Only three label points move (#8, #18): Хмельницька and Волинська, so that their labels
+// do not overlap a neighbor, and Одеська, whose crescent has its centroid outside the
+// oblast. Each key gets the same square here, so each key has the same centroid; every
+// other oblast key must keep it.
+const MOVED = {'хмельницька': [0, -0.3], 'волинська': [0, -0.1], 'одеська': [0.4, -0.4]};
+const UNMOVED = ['автономна республіка крим', 'вінницька', 'дніпропетровська', 'донецька', 'житомирська',
+    'закарпатська', 'запорізька', 'івано-франківська', 'кіровоградська', 'луганська', 'львівська',
+    'миколаївська', 'полтавська', 'рівненська', 'сумська', 'тернопільська', 'харківська', 'черкаська',
+    'чернівецька', 'чернігівська', 'херсонська', 'київська', 'севастополь', 'м. київ'];
+
+test('only Хмельницька, Волинська and Одеська move, by their fixed offsets', () => {
+    const keys = [...Object.keys(MOVED), ...UNMOVED, 'test'];
+    const regions = squares(Object.fromEntries(keys.map(key => [key, [29.864, 46.7487]]))).regions;
+    const centroid = regions.find(r => r.key === 'test').center;
+    for (const region of regions) {
+        const delta = [region.center[0] - centroid[0], region.center[1] - centroid[1]];
+        assertDeepEqual(delta.map(v => Math.round(v * 1e9) / 1e9 + 0), MOVED[region.key] ?? [0, 0], region.key);
+    }
 });
 
 // Even-odd test of a projected point against all rings of a region.
