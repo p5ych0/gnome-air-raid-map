@@ -393,6 +393,8 @@ gjs -m tests/leak/summarize.js --soak --expect 86400 tests/gnome/out/soak-latest
 
 - `gjs -m tests/render-fixtures.js <folder>` draws the visual fixtures with
   synthetic data, at four sizes.
+- `tests/check-labels.sh` downloads the NEPTUN boundaries and checks the
+  oblast labels against them. It needs the network.
 - These environment variables change a run for tests:
   - `AIR_RAID_MAP_API_BASE`: another server instead of `https://neptun.in.ua`.
   - `AIR_RAID_MAP_DISPLAY`: a fixed layout, for example `1920x1080@1`.

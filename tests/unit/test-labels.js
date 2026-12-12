@@ -12,18 +12,48 @@ import {pictureLayout, parseDisplayOverride} from '../../core/layout.js';
 
 const SIZES = ['1280x720@1', '1366x768@1', '1920x1080@1', '2560x1080@1', '3840x2160@2', '1080x1920@1'];
 
-// The label points (the centroid of the largest polygon) of four oblasts in the NEPTUN
-// oblasts.geojson of 2026-12-12, and the corners of its map extent, as [lon, lat].
-// The repository does not contain the NEPTUN boundaries, so each oblast here is a
-// small square around its label point.
-const POINTS = {'тернопільська': [25.6485, 49.4071], 'хмельницька': [26.9297, 49.5159],
-    'волинська': [24.8701, 51.1962], 'рівненська': [26.3933, 51.0477]};
+// The label points (the centroid of the largest polygon) of the 25 oblasts with a label
+// in the NEPTUN oblasts.geojson of 2026-12-12, as [lon, lat, label], and the corners of
+// its map extent. The repository does not contain the NEPTUN boundaries, so each oblast
+// here is a small square around its label point. drawMap draws no label for м. Київ and
+// Севастополь.
+const POINTS = {
+    'автономна республіка крим': [34.3486, 45.3120, 'Крим'],
+    'вінницька': [28.6842, 48.9263, 'Вінницька'],
+    'волинська': [24.8701, 51.1962, 'Волинська'],
+    'дніпропетровська': [34.8463, 48.3058, 'Дніпропетровська'],
+    'донецька': [37.6737, 48.0556, 'Донецька'],
+    'житомирська': [28.4752, 50.6487, 'Житомирська'],
+    'закарпатська': [23.2736, 48.4062, 'Закарпатська'],
+    'запорізька': [35.7034, 47.2760, 'Запорізька'],
+    'івано-франківська': [24.6190, 48.7046, 'Івано-Франківська'],
+    'кіровоградська': [32.0834, 48.4753, 'Кіровоградська'],
+    'луганська': [39.0162, 48.9941, 'Луганська'],
+    'львівська': [23.9213, 49.7238, 'Львівська'],
+    'миколаївська': [31.7767, 47.4521, 'Миколаївська'],
+    'одеська': [29.8641, 46.7487, 'Одеська'],
+    'полтавська': [33.7767, 49.7377, 'Полтавська'],
+    'рівненська': [26.3933, 51.0477, 'Рівненська'],
+    'сумська': [34.1197, 51.1158, 'Сумська'],
+    'тернопільська': [25.6485, 49.4071, 'Тернопільська'],
+    'харківська': [36.5042, 49.6210, 'Харківська'],
+    'хмельницька': [26.9297, 49.5159, 'Хмельницька'],
+    'черкаська': [31.3551, 49.2641, 'Черкаська'],
+    'чернівецька': [25.9801, 48.2697, 'Чернівецька'],
+    'чернігівська': [32.0034, 51.3631, 'Чернігівська'],
+    'херсонська': [33.5614, 46.7041, 'Херсонська'],
+    'київська': [30.4574, 50.3118, 'Київська'],
+};
 const NEPTUN_BOUNDS = [...project([22.1372, 52.3738]), ...project([40.2272, 44.3877])];
+
+// A quadrilateral inside Одеська, as [lon, lat]. Each edge was checked against the NEPTUN
+// boundary of 2026-12-12. The centroid of the crescent of Одеська is outside it.
+const INSIDE_ODESA = [[29.9, 46.85], [30.6, 46.85], [30.6, 47.25], [29.9, 47.25]];
 
 function squares(points) {
     const d = 0.001;
-    return prepareGeometry({type: 'FeatureCollection', features: Object.entries(points).map(([key, [lon, lat]]) => ({
-        type: 'Feature', properties: {key, region: `${key[0].toUpperCase()}${key.slice(1)} область`},
+    return prepareGeometry({type: 'FeatureCollection', features: Object.entries(points).map(([key, [lon, lat, label]]) => ({
+        type: 'Feature', properties: {key, region: label ?? `${key[0].toUpperCase()}${key.slice(1)} область`},
         geometry: {type: 'Polygon', coordinates: [[[lon - d, lat - d], [lon + d, lat - d], [lon + d, lat + d],
             [lon - d, lat + d], [lon - d, lat - d]]]},
     }))});
@@ -67,7 +97,7 @@ function overlaps(boxes) {
     return found;
 }
 
-test('the labels of Хмельницька and Тернопільська, and of Волинська and Рівненська, do not overlap', () => {
+test('no two oblast labels overlap at the recorded label points', () => {
     const regions = squares(POINTS).regions;
     for (const size of SIZES) {
         const found = overlaps(labelBoxes(regions, NEPTUN_BOUNDS, size));
@@ -111,12 +141,20 @@ function inside(point, region) {
     return result;
 }
 
-// The real boundaries, if tests/leak/fetch-geometry.sh downloaded them.
+test('the label point of Одеська is inside Одеська', () => {
+    const odesa = squares({'одеська': POINTS['одеська']}).regions[0];
+    assertTrue(inside(odesa.center, {polygons: [[INSIDE_ODESA.map(project)]]}), 'the label point is outside');
+});
+
+// The real boundaries, if tests/leak/fetch-geometry.sh downloaded them. With
+// REQUIRE_GEOMETRY=1 (tests/check-labels.sh), a missing file is a failure.
 test('no two oblast labels overlap on the NEPTUN map, and each label point is in its oblast', () => {
     const file = GLib.build_filenamev([GLib.path_get_dirname(GLib.path_get_dirname(
         GLib.filename_from_uri(import.meta.url)[0])), 'leak', '.cache', 'oblasts.geojson']);
     if (!GLib.file_test(file, GLib.FileTest.EXISTS)) {
-        print('# skip: no tests/leak/.cache/oblasts.geojson (see tests/leak/fetch-geometry.sh)');
+        if (GLib.getenv('REQUIRE_GEOMETRY') === '1')
+            throw new Error('no tests/leak/.cache/oblasts.geojson, and REQUIRE_GEOMETRY=1');
+        print('# skip: no tests/leak/.cache/oblasts.geojson (see tests/check-labels.sh)');
         return;
     }
     const geometry = prepareGeometry(JSON.parse(new TextDecoder().decode(GLib.file_get_contents(file)[1])));
