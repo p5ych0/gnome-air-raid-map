@@ -15,6 +15,9 @@ and boundary data.
 **KDE Plasma 6:** use [plasma-air-raid-map](https://github.com/p5ych0/plasma-air-raid-map).
 This project is the GNOME version of it.
 
+**Hyprland, Sway, and niri:** use [wayland-air-raid-map](https://github.com/p5ych0/wayland-air-raid-map).
+It draws the same map with the map code of this project.
+
 ![The air-raid map as the GNOME wallpaper](docs/images/gnome-air-raid-map.png)
 
 GNOME Shell 50 on Fedora 44, one 1920×1080 monitor, live NEPTUN data
