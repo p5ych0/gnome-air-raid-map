@@ -12,12 +12,6 @@ original wallpaper idea belongs to FullyRealist. This project brings the idea
 to GNOME on Linux. It draws a native map from NEPTUN's public alert, threat,
 and boundary data.
 
-**KDE Plasma 6:** use [plasma-air-raid-map](https://github.com/p5ych0/plasma-air-raid-map).
-This project is the GNOME version of it.
-
-**Hyprland, Sway, and niri:** use [wayland-air-raid-map](https://github.com/p5ych0/wayland-air-raid-map).
-It draws the same map with the map code of this project.
-
 ![The air-raid map as the GNOME wallpaper](docs/images/gnome-air-raid-map.png)
 
 GNOME Shell 50 on Fedora 44, one 1920×1080 monitor, live NEPTUN data
@@ -137,7 +131,7 @@ When a run fails, the failure unit sets `picture-uri` and `picture-uri-dark`
 to the banner. It also sets `picture-options` to `centered` and
 `primary-color` to `#0e1722`. The uninstall puts back all four keys.
 
-## What the picture shows
+## What the map shows
 
 - The oblasts and raions (districts) of Ukraine, with the oblast names in
   Ukrainian.
@@ -325,12 +319,6 @@ We measured these values on Fedora 44:
     [docs/decisions/2026-10-25-shell-memory.md](docs/decisions/2026-10-25-shell-memory.md).
 - The service limits each run to 300 MB of memory and 25 seconds.
 
-## Live GNOME Shell extension: in development
-
-A live GNOME Shell extension is in development in this repository. It will
-draw the map directly on the desktop background, inside GNOME Shell. It is
-not ready yet. Until it is ready, use the wallpaper updater.
-
 ## Development
 
 The program needs no build step. It uses GJS with ES modules, libsoup 3,
@@ -414,6 +402,12 @@ gjs -m tests/leak/summarize.js --soak --expect 86400 tests/gnome/out/soak-latest
   [docs/superpowers/specs/](docs/superpowers/specs/2026-10-23-gnome-air-raid-map-design.md).
   The test results that decided the design are in [docs/decisions/](docs/decisions/).
 
+### Live GNOME Shell extension: in development
+
+A live GNOME Shell extension is in development in this repository. It will
+draw the map directly on the desktop background, inside GNOME Shell. It is
+not ready yet. Until it is ready, use the wallpaper updater.
+
 ## Data and terms
 
 - The data comes from [NEPTUN](https://neptun.in.ua/): the alerts, the
@@ -421,10 +415,9 @@ gjs -m tests/leak/summarize.js --soak --expect 86400 tests/gnome/out/soak-latest
 - The updater sends only GET requests, and it runs at most once every
   30 seconds. Each run requests `/api/v1/alerts` and `/api/v1/threats`.
 - The updater checks the boundary files at most once an hour, with a
-  conditional request.
-- This repository does not contain NEPTUN's GeoJSON files. The updater
-  downloads them and keeps them in `~/.cache/gnome-air-raid-map/`. The
-  boundary data belongs to its owners (OpenStreetMap and others).
+  conditional request. It keeps them in `~/.cache/gnome-air-raid-map/`.
+- This repository does not contain NEPTUN's GeoJSON files. The boundary
+  data belongs to its owners (OpenStreetMap and others).
 - Each map shows the attribution **Дані: neptun.in.ua**.
 
 See [NEPTUN's API documentation](https://neptun.in.ua/developers) and
@@ -434,11 +427,23 @@ NEPTUN is an information aggregator, not an official alert system. The
 provider controls the availability and the accuracy of the data.
 **Follow official air-raid alerts.**
 
+## Other desktops
+
+- KDE Plasma 6: [plasma-air-raid-map](https://github.com/p5ych0/plasma-air-raid-map),
+  a native wallpaper plugin.
+- GNOME: this project, a wallpaper updater with a systemd user timer.
+- Hyprland, Sway, and niri: [wayland-air-raid-map](https://github.com/p5ych0/wayland-air-raid-map),
+  a wallpaper updater with a systemd user timer and awww.
+
 ## Credits and license
 
 - Original live-wallpaper idea: [FullyRealist/LivelyAirRaidAlert](https://github.com/FullyRealist/LivelyAirRaidAlert).
-- KDE Plasma 6 version, whose map, data rules, and threat symbols this
-  project ports: [p5ych0/plasma-air-raid-map](https://github.com/p5ych0/plasma-air-raid-map).
+- The map, the data rules, and the threat icons come from the KDE Plasma 6
+  version, [p5ych0/plasma-air-raid-map](https://github.com/p5ych0/plasma-air-raid-map).
+  The GNOME version, [p5ych0/gnome-air-raid-map](https://github.com/p5ych0/gnome-air-raid-map),
+  ports them. The Hyprland, Sway, and niri version,
+  [p5ych0/wayland-air-raid-map](https://github.com/p5ych0/wayland-air-raid-map),
+  copies the map code of the GNOME version 0.1.1.
 - Alert, threat, and map-boundary data: [NEPTUN](https://neptun.in.ua/),
   under its provider terms.
 - This project: MIT license. See [LICENSE](LICENSE).
