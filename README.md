@@ -418,10 +418,14 @@ not ready yet. Until it is ready, use the wallpaper updater.
 - The updater sends only GET requests, and it runs at most once every
   30 seconds. Each run requests `/api/v1/alerts` and `/api/v1/threats`.
 - The updater keeps the boundary files in `~/.cache/gnome-air-raid-map/`.
-  After a successful check, it checks them again after one hour, with a
-  conditional request. After a failed request, the next run, 30 seconds
-  later, tries again. If the cache is missing or cannot be written, each
-  check downloads the files again.
+  After the server answers, the updater checks them again after one hour,
+  with a conditional request. An answer with invalid data counts as an
+  answer: the updater keeps the cached files and waits one hour.
+- After a network error or an HTTP error, the next run, 30 seconds later,
+  tries again.
+- If the updater cannot save its cache, it checks again at each run: with a
+  conditional request while the cached files are valid, and with a full
+  download when there are no valid cached files.
 - This repository does not contain NEPTUN's GeoJSON files. The boundary
   data belongs to its owners (OpenStreetMap and others).
 - Each map shows the attribution **Дані: neptun.in.ua**.
