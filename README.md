@@ -210,7 +210,8 @@ The banner shows no time. The next good run puts the live map back.
   resolution, rotation, scale, or monitors, the next run draws a new picture.
   This takes 30 seconds or less.
 - The text starts 96 logical pixels from the left edge, so the Ubuntu Dock
-  does not cover it. On the other edges, the margin is 64 pixels. The top bar
+  does not cover it. On the other edges, the margin is 64 logical pixels. On
+  a monitor with scale 2, that is 192 and 128 physical pixels. The top bar
   does not cover the text.
 
 We tested these layouts in GNOME 50 (Fedora 44) and GNOME 46 (Ubuntu 24.04):
@@ -416,8 +417,11 @@ not ready yet. Until it is ready, use the wallpaper updater.
   threats, and the oblast and raion boundaries.
 - The updater sends only GET requests, and it runs at most once every
   30 seconds. Each run requests `/api/v1/alerts` and `/api/v1/threats`.
-- The updater checks the boundary files at most once an hour, with a
-  conditional request. It keeps them in `~/.cache/gnome-air-raid-map/`.
+- The updater keeps the boundary files in `~/.cache/gnome-air-raid-map/`.
+  After a successful check, it checks them again after one hour, with a
+  conditional request. After a failed request, the next run, 30 seconds
+  later, tries again. If the cache is missing or cannot be written, each
+  check downloads the files again.
 - This repository does not contain NEPTUN's GeoJSON files. The boundary
   data belongs to its owners (OpenStreetMap and others).
 - Each map shows the attribution **Дані: neptun.in.ua**.
