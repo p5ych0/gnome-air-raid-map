@@ -175,7 +175,10 @@ Shell to helper, on standard input:
 - `shown`: the Shell uploaded the picture, or it has no use for it (for
   example, the monitor is gone). The helper sends one picture and then waits
   for `shown` before it does anything else. So the helper never changes a file
-  that the Shell reads, and two monitors do not share one frame of the Shell.
+  that the Shell reads. The Shell sends `shown` 50 ms after the upload. So it
+  can paint about three frames between two uploads, and the uploads of several
+  monitors do not add up to one long stop. The Shell does not wait for a
+  painted frame, because it paints none while the screen is off.
 - `redraw`: the helper must draw and send all pictures again. If it comes while
   the helper waits for `shown`, the helper remembers it and does it after
   `shown`.
@@ -218,8 +221,8 @@ closed standard input, deletes its files, and stops.
   wallpaper. The extension adds one child actor with the map to each one: to
   those that exist at `enable()`, and to each new one through
   `BackgroundManager._createBackgroundActor` (with `InjectionManager`).
-- All actors of one monitor share one `St.ImageContent`, so one upload
-  updates all of them.
+- One picture is one `St.ImageContent`. All actors of all monitors in its
+  message share it, so each message causes one upload.
 - An actor shows only a picture for its exact monitor rectangle. Until that
   picture arrives, the wallpaper of the user is visible.
 - In the overview, GNOME rounds the corners of the wallpaper with a clip that
@@ -236,8 +239,9 @@ closed standard input, deletes its files, and stops.
 Two rules work independently. The first one is what the user sees. The second
 one repairs.
 
-**The banner rule.** One clock starts at `enable()`, and every message sets it
-back to zero. At 90 s, the failure banner ("НЕ ОНОВЛЮЄТЬСЯ") covers every
+**The banner rule.** One clock starts at `enable()`, and only `{}` sets it back
+to zero. A picture message does not, because the other monitors can still show
+an old picture. At 90 s, the failure banner ("НЕ ОНОВЛЮЄТЬСЯ") covers every
 monitor. The next `{}` removes it, because then every monitor has a current
 picture. 90 s is the stale limit of the map data.
 The clock does not care about the reason: a helper that never started, that
@@ -308,7 +312,9 @@ the updater. The README tells the user to use one.
   - The helper is killed: the map comes back. The helper hangs, cannot start,
     or cannot write: the banner. Then the cause goes away: the map.
   - Goal 3: 100 picture changes for each of the two sizes. The Shell measures
-    the time from the message to `shown`. The first two do not count. Software rendering
+    the time from the message to the end of the upload, without the 50 ms pause.
+    The first two do not count. With two monitors, two uploads are at least
+    50 ms apart. Software rendering
     copies the pixels with the CPU; the test does not measure a real GPU.
   - The Shell log has no JavaScript error from the extension.
 - **Long test:** 24 hours against NEPTUN in a GNOME session, next to a session
