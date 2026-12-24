@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs one scenario of tests/gnome/scenarios in a headless GNOME Shell in a
 # disposable Podman container. Nothing is installed on the host.
-# Usage: tests/gnome/run.sh <fedora44|ubuntu2404> <scenario> [virtual-monitor ...]
+# Usage: tests/gnome/run.sh <image> <scenario> [virtual-monitor ...]
+# <image>: ubuntu2404, or fedora41 to fedora45 (Containerfile.<image>).
 # Example: tests/gnome/run.sh fedora44 reload 1920x1080
 # Output: the scenario prints to stdout; files go to tests/gnome/out/<image>-<scenario>/
 # (run.sh empties that folder first).
@@ -11,13 +12,14 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 
 usage() {
-    echo "usage: $0 <fedora44|ubuntu2404> <scenario> [virtual-monitor ...]" >&2
+    echo "usage: $0 <image> <scenario> [virtual-monitor ...]" >&2
+    echo "images: ubuntu2404 fedora41 fedora42 fedora43 fedora44 fedora45" >&2
     exit 2
 }
 [ $# -ge 2 ] || usage
 image=$1 scenario=$2
 shift 2
-case $image in fedora44 | ubuntu2404) ;; *) usage ;; esac
+case $image in ubuntu2404 | fedora4[1-5]) ;; *) usage ;; esac
 [ -f "$here/scenarios/$scenario.sh" ] || { echo "no scenario: $here/scenarios/$scenario.sh" >&2; exit 2; }
 
 out="$here/out/$image-$scenario"
