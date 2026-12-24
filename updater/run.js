@@ -4,20 +4,14 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {pictureLayout} from '../core/layout.js';
 import {renderPicture} from '../core/render.js';
-import {acceptAlerts, acceptThreats, buildView, emptyFeed, failFeed, renderKey} from '../core/view.js';
-import {getJson} from './net.js';
+import {buildView, emptyFeed, renderKey} from '../core/view.js';
+import {isFeed, messageOf, poll} from './poll.js';
 import {loadGeometry, readJson, writeJsonAtomic} from './store.js';
 import {applyLive, checkLive, showsPicture} from './wallpaper.js';
 import {VERSION} from './version.js';
 import {DEFAULT_RELOAD_METHOD, removeFile, renameFile, writePicture} from './writer.js';
 
 const STATE_VERSION = 1;
-
-const messageOf = e => (e && e.message !== undefined ? e.message : String(e));
-
-const isFeed = feed => feed !== null && typeof feed === 'object' && 'payload' in feed &&
-    typeof feed.lastSuccess === 'number' && typeof feed.lastChange === 'number' &&
-    typeof feed.digest === 'string' && typeof feed.error === 'string';
 
 // The state of the last run. A missing or damaged file, or a file of another
 // version, gives the start state.
@@ -105,15 +99,6 @@ const onScreenPath = uri => {
     }
 };
 
-// A failed request or an invalid response keeps the last valid data and makes it
-// stale. It is never a run error (spec 5.4, step 4).
-function applyResponse(feed, settled, accept) {
-    if (settled.status === 'rejected') return failFeed(feed, messageOf(settled.reason));
-    // The feed requests send no If-None-Match, so a 304 is not a valid answer.
-    if (settled.value.status !== 200) return failFeed(feed, `Unexpected HTTP ${settled.value.status}`);
-    return accept(settled.value.json);
-}
-
 // Returns {drew, uri, warnings}. warnings has one line for each failed request and
 // for each fallback; the data in the picture is then stale, but the run did its work.
 // Rejects only on a run error: no monitor layout now and none in the state file, or
@@ -126,26 +111,11 @@ export async function runOnce({session, settings, display, paths, now, base,
     // Before the requests: a run that cannot draw does not poll the server.
     const {displayState, layout} = readLayout(display, state.displayState, warnings);
 
-    // All requests start at the same time, so the slowest request sets the network
-    // time: one 15-second deadline, not two in a row (TimeoutStartSec=25s, spec 5.7).
-    const [boundaries, alertsResponse, threatsResponse] = await Promise.allSettled([
-        loadGeometry(session, base, paths.cacheDir, now),
-        getJson(session, `${base}/api/v1/alerts`),
-        getJson(session, `${base}/api/v1/threats`),
-    ]);
-    // Without boundaries the picture shows the loading message, and the alerts are
-    // checked only for their shape. This is not a run error.
-    const loaded = boundaries.status === 'fulfilled';
-    const geometry = loaded ? boundaries.value.geometry : null;
-    const geometryVersion = loaded ? boundaries.value.version : null;
-    if (!loaded) warnings.push(`boundaries: ${messageOf(boundaries.reason)}`);
-    else for (const warning of boundaries.value.warnings) warnings.push(`boundary cache: ${warning}`);
-    const alerts = applyResponse(state.alerts, alertsResponse,
-        payload => acceptAlerts(state.alerts, payload, geometry, now));
-    const threats = applyResponse(state.threats, threatsResponse,
-        payload => acceptThreats(state.threats, payload, now));
-    if (alerts.error) warnings.push(`alerts: ${alerts.error}`);
-    if (threats.error) warnings.push(`threats: ${threats.error}`);
+    const {alerts, threats, geometry, geometryVersion, warnings: pollWarnings} = await poll({
+        session, base, loadBoundaries: () => loadGeometry(session, base, paths.cacheDir, now),
+        now, alerts: state.alerts, threats: state.threats,
+    });
+    warnings.push(...pollWarnings);
 
     const view = buildView(alerts, threats, geometry, now, labelMode);
     const key = renderKey(view, layout, geometryVersion, version);
