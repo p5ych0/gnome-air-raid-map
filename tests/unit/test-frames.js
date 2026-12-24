@@ -37,6 +37,31 @@ function listDir(dir) {
     return names.sort();
 }
 
+// Runs fn, which must throw a Gio error with this code.
+function assertIOError(fn, code) {
+    try {
+        fn();
+    } catch (e) {
+        if (e instanceof GLib.Error && e.matches(Gio.IOErrorEnum, code)) return;
+        throw new Error(`another error: ${e}`);
+    }
+    throw new Error('expected an error');
+}
+
+// Runs fn while each close of a stream closes it and then throws.
+function withFailingClose(fn) {
+    const {close} = Gio.IOStream.prototype;
+    Gio.IOStream.prototype.close = function (...args) {
+        close.apply(this, args);
+        throw new Error('close failed');
+    };
+    try {
+        fn();
+    } finally {
+        Gio.IOStream.prototype.close = close;
+    }
+}
+
 // The pixels of the PNG of the same picture, as a pixbuf.
 function expectedPixbuf(entry, shownView) {
     const path = GLib.build_filenamev([GLib.get_tmp_dir(), `air-raid-frames-${GLib.uuid_string_random()}.png`]);
@@ -132,6 +157,26 @@ test('a second write shows in a map of the file made before it', () => withDir(d
     assertPixels(mapped.get_bytes().toArray(), stride, expectedPixbuf(entry, staleView));
 }));
 
+// The Shell can have the file in its memory map: a shorter file would stop it.
+test('a write never makes the file shorter', () => withDir(dir => {
+    const store = new FrameStore(dir, PID);
+    const path = `${dir}/frame-${PID}-320x200@1.rgb`;
+    const longer = 320 * 200 * 3 + 5000;
+    GLib.file_set_contents(path, new Uint8Array(longer));
+    store.write(plan('320x200@1')[0], geometry, view);
+    const [, bytes] = GLib.file_get_contents(path);
+    assertTrue(bytes.some(byte => byte !== 0), 'the picture is in the file');
+    assertTrue(bytes.length >= longer, `${bytes.length} bytes`);
+}));
+
+test('a failure while drawing leaves no file', () => withDir(dir => {
+    const store = new FrameStore(dir, PID);
+    const [entry] = plan('320x200@1');
+    store.write(entry, geometry, view);
+    assertThrows(() => store.write(entry, geometry, null));
+    assertDeepEqual(listDir(dir), []);
+}));
+
 test('a write in a folder without write permission throws and leaves no file', () => withDir(dir => {
     const store = new FrameStore(dir, PID);
     GLib.chmod(dir, 0o500);
@@ -140,7 +185,7 @@ test('a write in a folder without write permission throws and leaves no file', (
         print('# skip: root can write in a read-only folder');
         return;
     }
-    assertThrows(() => store.write(plan('320x200@1')[0], geometry, view));
+    assertIOError(() => store.write(plan('320x200@1')[0], geometry, view), Gio.IOErrorEnum.PERMISSION_DENIED);
     assertDeepEqual(listDir(dir), []);
 }));
 
@@ -148,8 +193,29 @@ test('a write on a full disk throws and leaves no file', () => withDir(dir => {
     const store = new FrameStore(dir, PID);
     const name = `frame-${PID}-320x200@1.rgb`;
     Gio.File.new_for_path(`${dir}/${name}`).make_symbolic_link('/dev/full', null);
-    assertThrows(() => store.write(plan('320x200@1')[0], geometry, view));
+    const write = () => store.write(plan('320x200@1')[0], geometry, view);
+    assertIOError(write, Gio.IOErrorEnum.NO_SPACE);
     assertDeepEqual(listDir(dir), []);
+}));
+
+test('an error of close does not hide the write error', () => withDir(dir => {
+    const store = new FrameStore(dir, PID);
+    Gio.File.new_for_path(`${dir}/frame-${PID}-320x200@1.rgb`).make_symbolic_link('/dev/full', null);
+    withFailingClose(() => assertIOError(() => store.write(plan('320x200@1')[0], geometry, view),
+        Gio.IOErrorEnum.NO_SPACE));
+}));
+
+test('an error of close after a good write throws and leaves no file', () => withDir(dir => {
+    const store = new FrameStore(dir, PID);
+    withFailingClose(() => assertThrows(() => store.write(plan('320x200@1')[0], geometry, view)));
+    assertDeepEqual(listDir(dir), []);
+}));
+
+// A folder at the path of the file: neither the write nor the delete can work.
+test('a failed delete does not hide the write error', () => withDir(dir => {
+    const store = new FrameStore(dir, PID);
+    GLib.mkdir_with_parents(`${dir}/frame-${PID}-320x200@1.rgb`, 0o700);
+    assertIOError(() => store.write(plan('320x200@1')[0], geometry, view), Gio.IOErrorEnum.IS_DIRECTORY);
 }));
 
 // A disk that gets full during a write takes the first bytes and gives no error.
@@ -202,8 +268,10 @@ test('a new store makes the folder with mode 0700', () => withDir(dir => {
 }));
 
 test('a new store deletes only the files of processes that do not run', () => withDir(dir => {
-    const child = Gio.Subprocess.new(['true'], Gio.SubprocessFlags.NONE);
+    // cat waits for its input, so it still runs when the test reads its number.
+    const child = Gio.Subprocess.new(['cat'], Gio.SubprocessFlags.STDIN_PIPE);
     const dead = child.get_identifier();
+    child.force_exit();
     child.wait(null);
     // Process 1 always runs.
     const kept = ['feeds.json', 'frame-1-8x4@1.rgb', `frame-${PID}-8x4@1.rgb`];

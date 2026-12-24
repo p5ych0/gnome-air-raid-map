@@ -335,6 +335,9 @@ Run the unit tests with the GJS of your computer:
 tests/run.sh
 ```
 
+The unit tests also need GTK 4 (`gtk4` on Fedora, `gir1.2-gtk-4.0` on Ubuntu),
+because the helper of the planned extension uses it.
+
 The GNOME tests use a headless GNOME Shell in a disposable Podman container.
 They do not change your computer. There is one image for each GNOME version:
 

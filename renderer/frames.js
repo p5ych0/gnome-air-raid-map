@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Plans the pictures of the monitors and writes them as raw pixels for GNOME Shell (spec 5.3).
+// Plans the pictures of the monitors and writes them as raw pixels for GNOME Shell
+// (2026-12-24-shell-extension-design.md, section 5.3).
 import Gdk from 'gi://Gdk?version=4.0';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -57,25 +58,35 @@ function writePixels(path, parts) {
             if (stream.get_output_stream().write_bytes(bytes, null) !== bytes.get_size())
                 throw new Error(`The file ${path} is incomplete`);
         }
-    } finally {
-        stream.close(null);
+    } catch (e) {
+        try {
+            stream.close(null);
+        } catch (closeError) {
+            logError(closeError);
+        }
+        throw e;
     }
+    stream.close(null);
 }
 
 // Returns the stride. A failed write leaves no file.
 function writeFrame(path, entry, geometry, view) {
-    const pixbuf = drawPixbuf(entry, geometry, view);
-    const stride = pixbuf.get_rowstride();
-    const pixels = pixbuf.read_pixel_bytes();
-    // The pixbuf leaves out the padding of the last row.
-    const padding = new GLib.Bytes(new Uint8Array(stride * entry.height - pixels.get_size()));
     try {
+        const pixbuf = drawPixbuf(entry, geometry, view);
+        const stride = pixbuf.get_rowstride();
+        const pixels = pixbuf.read_pixel_bytes();
+        // The pixbuf leaves out the padding of the last row.
+        const padding = new GLib.Bytes(new Uint8Array(stride * entry.height - pixels.get_size()));
         writePixels(path, [pixels, padding]);
+        return stride;
     } catch (e) {
-        removeFile(path);
+        try {
+            removeFile(path);
+        } catch (removeError) {
+            logError(removeError);
+        }
         throw e;
     }
-    return stride;
 }
 
 export class FrameStore {
@@ -86,6 +97,7 @@ export class FrameStore {
         if (GLib.mkdir_with_parents(dir, 0o700) !== 0)
             throw new Error(`Cannot create the folder ${dir}`);
         GLib.chmod(dir, 0o700);
+        // If another process got the number of a dead helper, the file stays until a later start.
         this._remove(name => {
             const owner = /^frame-(\d+)-/.exec(name)?.[1];
             return owner && !GLib.file_test(`/proc/${owner}`, GLib.FileTest.EXISTS);
