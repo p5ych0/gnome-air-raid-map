@@ -108,11 +108,15 @@ export class FrameStore {
     write(entry, geometry, view) {
         const {width, height, monitors} = entry;
         const path = GLib.build_filenamev([this._dir, this._name(entry)]);
-        const stride = writeFrame(path, entry, geometry, view);
-        // GJS does not count the memory of the pixels (57 MB for each write at 3840x2160),
-        // so without this call it keeps them all. The call takes about 1 ms.
-        System.gc();
-        return {path, width, height, stride, monitors};
+        try {
+            const stride = writeFrame(path, entry, geometry, view);
+            return {path, width, height, stride, monitors};
+        } finally {
+            // GJS does not count the memory of the pixels (57 MB for each write at 3840x2160),
+            // so without this call it keeps them all, also after a failed write. The call
+            // takes about 1 ms.
+            System.gc();
+        }
     }
 
     // Deletes the files of this process that are not in the plan.

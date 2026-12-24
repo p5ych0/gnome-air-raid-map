@@ -244,16 +244,30 @@ test('a short write throws and leaves no file', () => withDir(dir => {
 }));
 
 // The helper runs for days, and each write makes 14 MB of pixels outside the JS heap.
-test('many writes do not keep the pixels in memory', () => withDir(dir => {
+function assertFlatMemory(write) {
     const residentMb = () => Number(/VmRSS:\s+(\d+)/.exec(
         new TextDecoder().decode(GLib.file_get_contents('/proc/self/status')[1]))[1]) / 1024;
-    const store = new FrameStore(dir, PID);
-    const [entry] = plan('1920x1080@1');
-    store.write(entry, geometry, view);
+    write();
     const before = residentMb();
-    for (let i = 0; i < 12; ++i) store.write(entry, geometry, view);
+    for (let i = 0; i < 12; ++i) write();
     const growth = residentMb() - before;
     assertTrue(growth < 60, `the memory grew by ${growth} MB`);
+}
+
+test('many writes do not keep the pixels in memory', () => withDir(dir => {
+    const store = new FrameStore(dir, PID);
+    const [entry] = plan('1920x1080@1');
+    assertFlatMemory(() => store.write(entry, geometry, view));
+}));
+
+test('many failed writes do not keep the pixels in memory', () => withDir(dir => {
+    const store = new FrameStore(dir, PID);
+    const [entry] = plan('1920x1080@1');
+    assertFlatMemory(() => {
+        // The failed write deletes the link.
+        Gio.File.new_for_path(`${dir}/frame-${PID}-1920x1080@1.rgb`).make_symbolic_link('/dev/full', null);
+        assertThrows(() => store.write(entry, geometry, view));
+    });
 }));
 
 test('a new store makes the folder with mode 0700', () => withDir(dir => {
