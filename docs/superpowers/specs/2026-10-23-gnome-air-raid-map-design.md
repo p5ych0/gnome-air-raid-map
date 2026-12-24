@@ -548,6 +548,11 @@ does not block it:
 - It needs a check against each new GNOME release (every 6 months).
 - The README announces it as "in development" until it is ready.
 
+The design of the extension is in
+[`2026-12-24-shell-extension-design.md`](2026-12-24-shell-extension-design.md).
+It changes one point above: a helper process draws the map, and `gnome-shell`
+only shows it.
+
 ## 10. Left to the builder
 
 - The module boundaries inside `core/`.
