@@ -133,7 +133,9 @@ updater does the same as before.
 
 1. At the start, it reads the saved data of the last helper in this login
    session, the boundary cache, and the monitor layout. It draws at once. So
-   the map is back quickly after an unlock.
+   the map is back quickly after an unlock. These pictures always have the
+   stale marks, because no poll of this helper confirmed the data. Then the
+   first poll starts at once.
 2. It polls every 30 s, as the updater does. A poll ends in 15 s or less.
 3. It builds the view and the render key with `core/view.js`. If the key did
    not change, it draws nothing.
@@ -148,7 +150,7 @@ updater does the same as before.
    last good check. Without valid boundaries, it tries again at each poll.
 
 If the helper cannot draw a picture or cannot write it, it stops with an
-error. So a helper that sends messages always delivers current pictures.
+error. So a helper that sends `{}` delivered every current picture.
 
 The time labels use the mode `updated`, the default of the updater.
 
@@ -167,8 +169,9 @@ Helper to Shell, on standard output, in JSON:
 
 - The first form is one new picture. `monitors` has the rectangles in Shell
   coordinates of all monitors that show it.
-- The second form ends each round of work: a poll, a redraw, or the first draw.
-  It says that every picture is current.
+- The second form ends each poll, after the pictures of that poll. It says that
+  every picture is current. The first draw and a redraw do not send it; the
+  poll after them does.
 
 Shell to helper, on standard input:
 
@@ -181,7 +184,8 @@ Shell to helper, on standard input:
   painted frame, because it paints none while the screen is off.
 - `redraw`: the helper must draw and send all pictures again. If it comes while
   the helper waits for `shown`, the helper remembers it and does it after
-  `shown`.
+  `shown`. A `redraw` during a poll cancels the rest of that poll, so its
+  `{}` is not sent. The poll after the redraw sends it.
 
 The Shell reads a picture file only between the message and its `shown`.
 
@@ -313,8 +317,8 @@ the updater. The README tells the user to use one.
     or cannot write: the banner. Then the cause goes away: the map.
   - Goal 3: 100 picture changes for each of the two sizes. The Shell measures
     the time from the message to the end of the upload, without the 50 ms pause.
-    The first two do not count. With two monitors, two uploads are at least
-    50 ms apart. Software rendering
+    The first two do not count. Two monitors of different sizes give two uploads
+    that are at least 50 ms apart. Two equal monitors give one upload. Software rendering
     copies the pixels with the CPU; the test does not measure a real GPU.
   - The Shell log has no JavaScript error from the extension.
 - **Long test:** 24 hours against NEPTUN in a GNOME session, next to a session
