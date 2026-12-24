@@ -5,7 +5,7 @@ import {test, run, assertEqual, assertDeepEqual, assertTrue, assertRejects} from
 import {removeTree} from '../lib/files.js';
 import {startServer} from '../lib/fixture-server.js';
 import {createSession} from '../../updater/net.js';
-import {loadGeometry, readJson, writeJsonAtomic} from '../../updater/store.js';
+import {cachedGeometry, loadGeometry, readJson, writeJsonAtomic} from '../../updater/store.js';
 
 const STORE_URL = GLib.Uri.resolve_relative(import.meta.url, '../../updater/store.js', GLib.UriFlags.NONE);
 
@@ -355,6 +355,32 @@ test('offline without cache rejects', () => withFixture(async ({server, dir, ses
     server.stop();
     await assertRejects(loadGeometry(session, server.base, dir, 1000000));
 }));
+
+test('an empty cache has no cached geometry', () => withFixture(async ({dir}) => {
+    assertEqual(cachedGeometry(dir), null);
+}));
+
+test('one damaged file gives no cached geometry', () => withFixture(async ({server, dir, session}) => {
+    await loadGeometry(session, server.base, dir, 1000000);
+    for (const name of ['oblasts.geojson', 'raions.geojson']) {
+        const file = path(dir, name);
+        const [, data] = GLib.file_get_contents(file);
+        GLib.file_set_contents(file, data.slice(0, 20));
+        assertEqual(cachedGeometry(dir), null, name);
+        GLib.file_set_contents(file, data);
+    }
+}));
+
+test('cached geometry is that of the last load, without a request', () =>
+    withFixture(async ({server, dir, session}) => {
+        const loaded = await loadGeometry(session, server.base, dir, 1000000);
+        const cached = cachedGeometry(dir);
+        assertEqual(cached.version, loaded.version);
+        assertEqual(cached.geometry.oblasts.regions[0].key, 'o1');
+        assertEqual(cached.geometry.raions.regions[0].key, 'r1');
+        assertEqual(server.hits.get('/oblasts.geojson'), 1);
+        assertEqual(server.hits.get('/raions.geojson'), 1);
+    }));
 
 test('atomic json round trip', () => {
     const dir = GLib.dir_make_tmp('air-raid-json-XXXXXX');

@@ -58,6 +58,9 @@ function loadValid(path) {
     }
 }
 
+// The version of the boundaries: the versions of both files.
+const versionOf = (oblasts, raions) => `${oblasts.version}|${raions.version}`;
+
 // The metadata entry of a file holds only the ETag, the check time and the SHA-256 of the
 // file text. Other fields of an older file are not written back.
 const entryOf = known => ({etag: known.etag, checkedAt: known.checkedAt, sha256: known.sha256});
@@ -116,6 +119,8 @@ async function loadOne(session, url, path, entry, now) {
     return {geometry, version, entry: {etag: result.etag || '', checkedAt: now, sha256: version}, changed: true, warning: ''};
 }
 
+const boundaryPath = (cacheDir, name) => GLib.build_filenamev([cacheDir, `${name}.geojson`]);
+
 // Returns {geometry, version, warnings}. warnings has one line for each cache
 // write that failed and for each invalid 200 answer that the cache replaced; the
 // boundaries are valid all the same.
@@ -123,7 +128,7 @@ export async function loadGeometry(session, base, cacheDir, now) {
     const metaPath = GLib.build_filenamev([cacheDir, 'geometry.json']);
     const meta = readJson(metaPath, {}) || {};
     const load = (name, entry) => loadOne(session, `${base}/${name}.geojson`,
-        GLib.build_filenamev([cacheDir, `${name}.geojson`]), entry, now);
+        boundaryPath(cacheDir, name), entry, now);
     // Both files load at the same time, so a slow server costs one deadline, not two.
     const [oblasts, raions] = await Promise.all([load('oblasts', meta.oblasts), load('raions', meta.raions)]);
     const warnings = [oblasts.warning, raions.warning].filter(warning => warning !== '');
@@ -136,7 +141,16 @@ export async function loadGeometry(session, base, cacheDir, now) {
     }
     return {
         geometry: {oblasts: oblasts.geometry, raions: raions.geometry},
-        version: `${oblasts.version}|${raions.version}`,
+        version: versionOf(oblasts, raions),
         warnings,
     };
+}
+
+// The boundaries in the cache, without a request: {geometry, version}, with the version
+// of loadGeometry. Returns null if a file is missing or damaged.
+export function cachedGeometry(cacheDir) {
+    const oblasts = loadValid(boundaryPath(cacheDir, 'oblasts'));
+    const raions = loadValid(boundaryPath(cacheDir, 'raions'));
+    if (!oblasts || !raions) return null;
+    return {geometry: {oblasts: oblasts.geometry, raions: raions.geometry}, version: versionOf(oblasts, raions)};
 }
