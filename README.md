@@ -336,8 +336,16 @@ tests/run.sh
 ```
 
 The GNOME tests use a headless GNOME Shell in a disposable Podman container.
-They do not change your computer. There are two images: `fedora44` (GNOME 50,
-GJS 1.88) and `ubuntu2404` (GNOME 46, GJS 1.80).
+They do not change your computer. There is one image for each GNOME version:
+
+| Image | GNOME | GJS |
+|---|---|---|
+| `ubuntu2404` | 46 | 1.80 |
+| `fedora41` | 47 | 1.82 |
+| `fedora42` | 48 | 1.84 |
+| `fedora43` | 49 | 1.86 |
+| `fedora44` | 50 | 1.88 |
+| `fedora45` | 51 | 1.90 |
 
 ```sh
 tests/gnome/run.sh fedora44 unit
@@ -357,7 +365,8 @@ The output goes to `tests/gnome/out/<image>-<scenario>/`.
 | `install` | Installs the program, shows the failure banner, and uninstalls the program. |
 
 `tests/gnome/run-systemd.sh <image> systemd` tests the real units and
-`install.sh` under a real systemd user manager.
+`install.sh` under a real systemd user manager. It has only the images
+`fedora44` and `ubuntu2404`.
 
 ### Leak checks
 

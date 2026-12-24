@@ -1,0 +1,6 @@
+# Fedora 41: GNOME Shell 47, GJS 1.82. Used by tests/gnome/run.sh.
+FROM registry.fedoraproject.org/fedora:41
+RUN dnf -y install --setopt=install_weak_deps=False \
+      gnome-shell gjs libsoup3 pango cairo-gobject gsettings-desktop-schemas \
+      dbus-daemon glib2 mesa-dri-drivers mesa-libEGL google-noto-sans-fonts \
+    && dnf clean all
