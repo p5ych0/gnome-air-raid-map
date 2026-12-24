@@ -35,9 +35,11 @@ The updater stays, and it does not change for its users.
    first design (sections 4.1 and 6).
 2. The extension uses `core/` without changes.
 3. An update of a 1920×1080 monitor blocks GNOME Shell for less than one
-   frame (16 ms at 60 Hz). Section 7 has the test.
-4. `disable()` removes every object, signal, timer, file, and process that
-   `enable()` made.
+   frame (16 ms at 60 Hz) in 95 of 100 updates, and never for more than 50 ms.
+   For a 3840×2160 monitor, the limits are 40 ms and 100 ms (section 3).
+4. `disable()` removes every object, signal, timer, pixel file, and process
+   that `enable()` made. Only the saved data and the boundary cache stay
+   (section 6).
 5. The memory of `gnome-shell` does not grow because of map updates.
 6. The map shows on the desktop, in the overview, and in the workspace
    switch animation, with the rounded corners that GNOME uses there.
@@ -54,7 +56,7 @@ The updater stays, and it does not change for its users.
 ### 2.3 Anti-goals
 
 - The map shows old data as current data.
-- The desktop stutters because of the map.
+- The desktop stutters more than goal 3 allows.
 - A crash of the map code stops GNOME Shell.
 - The user sees the map after they turned the extension off.
 
@@ -62,9 +64,11 @@ The updater stays, and it does not change for its users.
 
 A prototype ran on 2026-12-24 on the development machine (i7-11850H) and in
 containers with software rendering, with the NEPTUN boundaries and all
-oblasts red. The containers had GNOME 46 (Ubuntu 24.04), GNOME 50
-(Fedora 44), and GNOME 51 (Fedora 45). The prototype and the GNOME 51 image
-are not part of the repository; the plan adds the image.
+oblasts red. The containers had GNOME 46 (Ubuntu 24.04) and GNOME 47 to 51
+(Fedora 41 to 45). On each version, the map was on the desktop and in the
+overview, and `disable()` removed it. The times are from GNOME 46, 50, and 51.
+The prototype and the images for GNOME 47, 48, 49, and 51 are not part of the
+repository; the plan adds the images.
 
 | Step | 1920×1080 | 3840×2160 |
 |---|---|---|
@@ -75,8 +79,8 @@ are not part of the repository; the plan adds the image.
 - GNOME Shell runs JavaScript on the thread that draws the desktop. A draw
   inside the Shell would skip 4 to 8 frames each minute.
 - At 3840×2160, one upload can skip one or two frames, and the first uploads
-  can skip more. The containers have no GPU, so a real computer can differ.
-  This is why goal 3 names 1920×1080.
+  can skip more. We accept this: the map changes at most about once each
+  minute. The containers have no GPU, so a real computer can differ.
 - 300 uploads in one loop added 12 KB (GNOME 50), 4 KB (GNOME 51), and
   8 MB (GNOME 46) to the memory of `gnome-shell`. In a stress test, the
   updater method kept about 50 picture buffers of 8 MB
@@ -134,12 +138,14 @@ updater does the same as before.
 3. It builds the view and the render key with `core/view.js`. If the key did
    not change, it draws nothing.
 4. It draws one picture for each monitor, at the real pixel size of that
-   monitor. `core/layout.js` gives the size, with the cap of 16.6 megapixels
-   for each monitor. Monitors with the same size and scale share one picture.
+   monitor. One call of `pictureLayout` (`core/layout.js`) for each monitor
+   gives the size, so the cap of 16.6 megapixels applies to each monitor.
+   Monitors with the same size and scale share one picture.
 5. It writes the pixels to a file in RAM and sends a message to the Shell.
-6. A `MonitorsChanged` signal of Mutter, or `redraw` from the Shell, makes it
-   draw again at once.
-7. The boundaries stay in memory. It checks them again after one hour.
+6. At `redraw` from the Shell, it reads the monitor layout, draws all pictures
+   again at once, and then polls (at most one poll every 5 s).
+7. Valid boundaries stay in memory. It checks them again one hour after the
+   last good check. Without valid boundaries, it tries again at each poll.
 
 If the helper cannot draw a picture or cannot write it, it stops with an
 error. So a helper that sends messages always delivers current pictures.
@@ -161,7 +167,8 @@ Helper to Shell, on standard output, in JSON:
 
 - The first form is one new picture. `monitors` has the rectangles in Shell
   coordinates of all monitors that show it.
-- The second form ends each poll. It says that every picture is current.
+- The second form ends each round of work: a poll, a redraw, or the first draw.
+  It says that every picture is current.
 
 Shell to helper, on standard input:
 
@@ -169,12 +176,24 @@ Shell to helper, on standard input:
   example, the monitor is gone). The helper sends one picture and then waits
   for `shown` before it does anything else. So the helper never changes a file
   that the Shell reads, and two monitors do not share one frame of the Shell.
-- `redraw`: the helper must draw and send all pictures again.
+- `redraw`: the helper must draw and send all pictures again. If it comes while
+  the helper waits for `shown`, the helper remembers it and does it after
+  `shown`.
 
 The Shell reads a picture file only between the message and its `shown`.
 
-The helper stops when its standard input closes. So no helper stays after the
-extension is turned off or after the Shell stops.
+The Shell sends `redraw` in three cases:
+
+- After its own `monitors-changed` signal. So the Shell always knows the new
+  monitors before their pictures come.
+- After the computer resumes from suspend. The old map then gets its stale
+  marks at once, and new data follows.
+- When the GPU driver loses its memory (section 5.4).
+
+`disable()` closes the standard input of the helper and kills the helper. This
+also works for a helper that hangs. When the process is gone, the Shell deletes
+the pixel files of that process. If the Shell itself stops, the helper sees the
+closed standard input, deletes its files, and stops.
 
 ### 5.3 Pixels
 
@@ -209,7 +228,7 @@ extension is turned off or after the Shell stops.
   this file has a small branch.
 - Some GPU drivers lose their memory at suspend. On the
   `gl-video-memory-purged` signal, the extension sends `redraw`. GNOME 51 does
-  not have that signal.
+  not have that signal; there, the `redraw` after resume does the work.
 - An update must not make a `GSettings` object in the Shell (section 4).
 
 ### 5.5 When the helper fails
@@ -219,7 +238,8 @@ one repairs.
 
 **The banner rule.** One clock starts at `enable()`, and every message sets it
 back to zero. At 90 s, the failure banner ("НЕ ОНОВЛЮЄТЬСЯ") covers every
-monitor. The next message removes it. 90 s is the stale limit of the map data.
+monitor. The next `{}` removes it, because then every monitor has a current
+picture. 90 s is the stale limit of the map data.
 The clock does not care about the reason: a helper that never started, that
 stopped, that waits for a restart, or that hangs gives the same banner.
 
@@ -229,8 +249,10 @@ stopped, that waits for a restart, or that hangs gives the same banner.
   20 s, and so on, up to 5 minutes. The delay goes back to 5 s only after a
   helper worked for 5 minutes. So a helper that stops soon after each start
   does not start every 5 s forever.
-- At 90 s without a message, the extension also kills a helper that still
-  runs. The kill counts as a stop.
+- Each helper has its own clock. It starts when the helper starts, and every
+  message sets it back to zero. At 90 s, the extension kills the helper. The
+  kill counts as a stop. So a new helper always has 90 s for its first message,
+  also when the banner is already visible.
 - A message that the Shell cannot read, or a file with a wrong size, also
   counts as a stop: the extension kills the helper.
 
@@ -275,19 +297,26 @@ the updater. The README tells the user to use one.
   - The map is on each monitor of the five layouts of the first design.
   - The map is in the overview, with rounded corners.
   - After `disable()`: the old wallpaper, no map actor, no helper process, no
-    pixel file, and the original `_createBackgroundActor`.
+    pixel file, and the original `_createBackgroundActor`. The same after
+    `disable()` while the helper hangs.
+  - The wallpaper settings are the same before, during, and after the run.
+  - The map is in the workspace switch animation.
+  - The session mode of the lock screen turns the extension off, and the map
+    comes back after it. A real lock needs GDM, which the containers do not have.
+  - A resume signal gives new pictures.
   - 20 times off and on: the counts do not grow.
   - The helper is killed: the map comes back. The helper hangs, cannot start,
     or cannot write: the banner. Then the cause goes away: the map.
-  - Goal 3: 100 picture changes at 1920×1080. The Shell measures the time from
-    the message to `shown`. 95 of 100 take less than 16 ms. Software rendering
+  - Goal 3: 100 picture changes for each of the two sizes. The Shell measures
+    the time from the message to `shown`. The first two do not count. Software rendering
     copies the pixels with the CPU; the test does not measure a real GPU.
   - The Shell log has no JavaScript error from the extension.
 - **Long test:** 24 hours against NEPTUN in a GNOME session, next to a session
   without the extension. Pass:
   - the memory of `gnome-shell` passes the plateau rule of check 5 of the
     first design (section 7.4), with its limit of 2 units (16,200 KB);
-  - the memory of the helper is flat;
+  - the memory of the helper: the largest PSS in the second half of the run is at
+    most 8,100 KB more than the largest in the first half;
   - the extension adds less than 1 % of one core, helper included;
   - every journal warning has a known cause.
 
