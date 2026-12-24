@@ -68,8 +68,7 @@ test('a poll without boundaries gives no geometry and warns', () => withPoll(asy
     }});
     assertEqual(result.geometry, null);
     assertEqual(result.geometryVersion, null);
-    const warnings = result.warnings.filter(warning => warning.startsWith('boundaries: '));
-    assertDeepEqual(warnings, ['boundaries: no map']);
+    assertDeepEqual(result.warnings, ['boundaries: no map', 'alerts: Boundaries unavailable']);
 }));
 
 test('the boundaries and both feeds load at the same time', () => withPoll(async ({server, once}) => {

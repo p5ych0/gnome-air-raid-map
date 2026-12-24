@@ -22,7 +22,7 @@ function applyResponse(feed, settled, accept) {
 // the new feeds; the parameters are the feeds of the last poll. loadBoundaries is an async
 // function that returns what loadGeometry (store.js) returns. Without boundaries, geometry
 // and geometryVersion are null. warnings has one line for each failed request and for each
-// fallback. Never rejects.
+// fallback. A failed request never makes it reject.
 export async function poll({session, base, loadBoundaries, now, alerts: lastAlerts, threats: lastThreats}) {
     const warnings = [];
     // All requests start at the same time, so the slowest request sets the network

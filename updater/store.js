@@ -147,7 +147,7 @@ export async function loadGeometry(session, base, cacheDir, now) {
 }
 
 // The boundaries in the cache, without a request: {geometry, version}, with the version
-// of loadGeometry. Returns null if a file is missing or damaged.
+// of loadGeometry, but no warnings. Returns null if a file is missing or damaged.
 export function cachedGeometry(cacheDir) {
     const oblasts = loadValid(boundaryPath(cacheDir, 'oblasts'));
     const raions = loadValid(boundaryPath(cacheDir, 'raions'));

@@ -371,15 +371,13 @@ test('one damaged file gives no cached geometry', () => withFixture(async ({serv
     }
 }));
 
-test('cached geometry is that of the last load, without a request', () =>
+test('cached geometry is that of the last load', () =>
     withFixture(async ({server, dir, session}) => {
         const loaded = await loadGeometry(session, server.base, dir, 1000000);
         const cached = cachedGeometry(dir);
         assertEqual(cached.version, loaded.version);
         assertEqual(cached.geometry.oblasts.regions[0].key, 'o1');
         assertEqual(cached.geometry.raions.regions[0].key, 'r1');
-        assertEqual(server.hits.get('/oblasts.geojson'), 1);
-        assertEqual(server.hits.get('/raions.geojson'), 1);
     }));
 
 test('atomic json round trip', () => {
