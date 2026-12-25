@@ -60,7 +60,13 @@ prepare_shell() {
             shown: () => test.maps().filter(a => a.content).length,
             // Each wallpaper actor shows a map: on the desktop, and in the hidden overview.
             isCovered: () => all(Main.uiGroup).filter(a => a instanceof Meta.BackgroundActor)
-                .every(a => a.get_children().some(child => child.name === "gnome-air-raid-map" && child.content)),
+                .every(a => a.get_children().some(child => child.name === "gnome-air-raid-map" &&
+                    child.visible && child.content)),
+            // The failure banners. Each wallpaper actor has one if test.isWarned() is true.
+            banners: () => all(global.stage).filter(a => a.name === "gnome-air-raid-map-banner"),
+            isWarned: () => all(Main.uiGroup).filter(a => a instanceof Meta.BackgroundActor)
+                .every(a => a.get_children().some(child => child.name === "gnome-air-raid-map" &&
+                    child.visible && child.get_last_child()?.name === "gnome-air-raid-map-banner")),
             extension: () => Main.extensionManager.lookup("'"$UUID"'").stateObj,
             // The last picture messages of the monitors. test.last can also have a picture of the
             // old layout that the helper sent just before the redraw.
@@ -206,6 +212,16 @@ turn_off() {
     wait_shell 10 "Main.extensionManager.lookup('$UUID').state !== 1"
 }
 
+open_overview() {
+    shell_eval 'Main.overview.show(); true' > /dev/null
+    wait_shell 10 'Main.overview.visible && !Main.overview.animationInProgress'
+}
+
+close_overview() {
+    shell_eval 'Main.overview.hide(); true' > /dev/null
+    wait_shell 10 '!Main.overview.visible && !Main.overview.animationInProgress'
+}
+
 # nothing_stays <name>: the state after "disable".
 nothing_stays() {
     check "$1: no map actor" equal "$(shell_eval 'test.maps().length')" 0
@@ -213,6 +229,17 @@ nothing_stays() {
     check "$1: no signal handler" equal "$(shell_eval 'test.connected.size')" 0
     check "$1: no helper" until_ok 5 no_helper
     check "$1: no pixel file" until_ok 5 no_frames
+}
+
+# Prints each different stack of the counted new objects as "#" lines, and fails if there is one.
+no_new_objects() {
+    local stacks
+    equal "$(shell_eval '{ const {uploads, ...objects} = test.counts; objects; }')" \
+        '{"settings":0,"backgrounds":0,"actors":0}' && return
+    stacks=$(shell_eval '{ const {uploads, ...objects} = test.stacks; [...new Set(Object.values(objects).flat())]; }')
+    # The reply has each line end as an escape sequence.
+    printf '%s\n' "$stacks" | sed -E 's/\\+n/\n/g' | sed 's/^/# /'
+    return 1
 }
 
 # picture_message <path> <height of the picture> <monitor>...
@@ -225,6 +252,9 @@ picture_message() {
 
 # gray_file <path> <bytes> <octal byte>
 gray_file() { head -c "$2" /dev/zero | tr '\0' "\\$3" > "$1"; }
+
+# The lines that the scripted helper got from the Shell.
+helper_got() { [ "$(sed 's/^start .*/start/' "$SCRIPT.log" 2> /dev/null | xargs)" = "$1" ]; }
 
 # An error of the extension has a path of the extension in its stack, or the UUID in its
 # message. An error in the override or in addCorners gives a warning. Only those with

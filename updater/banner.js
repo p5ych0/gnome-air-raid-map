@@ -10,15 +10,16 @@ import {parseColor, parseFont} from '../core/canvas.js';
 import {removeFile, renameFile, writePng} from './writer.js';
 
 const WIDTH = 1200, HEIGHT = 360;
-// The map background (core/render.js) and the primary-color of the failure unit.
-const BACKGROUND = '#0e1722';
-const LINES = [
+// The banner of the extension has the same colors, texts, and gaps (extension/bannerText.js).
+// BACKGROUND is the map background (core/render.js) and the primary-color of the failure unit.
+export const BACKGROUND = '#0e1722';
+export const LINES = [
     {text: 'НЕ ОНОВЛЮЄТЬСЯ', font: '700 34px sans-serif', color: '#f2c879'},
     {text: 'Дані на шпалерах можуть бути застарілими', font: '400 20px sans-serif', color: '#e6edf5'},
     {text: 'Дотримуйтеся офіційних сигналів тривоги.', font: '400 20px sans-serif', color: '#a8bdcf'},
 ];
 // The space below the title and below the second line.
-const GAPS = [18, 6];
+export const GAPS = [18, 6];
 
 function setColor(cr, css) {
     const [r, g, b, a] = parseColor(css);

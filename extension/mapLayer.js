@@ -9,6 +9,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {BackgroundManager} from 'resource:///org/gnome/shell/ui/background.js';
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {addBanner} from './banner.js';
 import {addCorners} from './corners.js';
 
 const rectOf = ({x, y, width, height}) => `${x},${y} ${width}x${height}`;
@@ -28,8 +29,9 @@ export class MapLayer {
         this._maps = new Map();
         // The rectangle of a monitor -> its picture, {path, content}.
         this._pictures = new Map();
-        // A map actor -> the rectangle of its monitor.
+        // A map actor -> its monitor.
         this._actors = new Map();
+        this._hasBanner = false;
     }
 
     enable() {
@@ -71,8 +73,8 @@ export class MapLayer {
             return false;
         }
         for (const rect of rects) this._pictures.set(rect, picture);
-        for (const [actor, rect] of this._actors)
-            if (rects.includes(rect)) actor.content = picture.content;
+        for (const [actor, monitor] of this._actors)
+            if (rects.includes(rectOf(monitor))) actor.content = picture.content;
         return true;
     }
 
@@ -84,6 +86,25 @@ export class MapLayer {
         const monitors = Main.layoutManager.monitors.map(rectOf);
         for (const rect of this._pictures.keys())
             if (!monitors.includes(rect)) this._pictures.delete(rect);
+    }
+
+    // Covers all maps with the failure banner, or removes it. A new map actor gets it too. The
+    // extension calls this again when nothing changed, and after an error of the first call.
+    setBanner(visible) {
+        this._hasBanner = visible;
+        let error = null;
+        for (const [actor, monitor] of this._actors) {
+            try {
+                if (!visible) actor.destroy_all_children();
+                else if (actor.get_n_children() === 0) addBanner(actor, monitor);
+                actor.show();
+            } catch (e) {
+                // Without its banner, an old map must not stay. The other monitors get theirs.
+                actor.hide();
+                error ??= e;
+            }
+        }
+        if (error) throw error;
     }
 
     disable() {
@@ -107,18 +128,23 @@ export class MapLayer {
         const monitor = Main.layoutManager.monitors[background.content.monitor];
         // The overview can make a wallpaper actor for a monitor that is just gone.
         if (!monitor) return;
-        const rect = rectOf(monitor);
         const actor = new Clutter.Actor({
             name: 'gnome-air-raid-map',
-            content: this._pictures.get(rect)?.content ?? null,
+            content: this._pictures.get(rectOf(monitor))?.content ?? null,
+            // Without this, the banner makes the workspaces of the overview wider. The constraint
+            // sets the real size.
+            width: 0,
+            height: 0,
         });
         // The overview changes the size of the wallpaper actor.
         actor.add_constraint(new Clutter.BindConstraint({
             source: background,
             coordinate: Clutter.BindCoordinate.SIZE,
         }));
+        // Before the actor is on the screen: an error here must not show an old map.
+        if (this._hasBanner) addBanner(actor, monitor);
         background.add_child(actor);
-        this._actors.set(actor, rect);
+        this._actors.set(actor, monitor);
         actor.connect('destroy', () => this._actors.delete(actor));
         // A map with square corners is better than no map.
         try {

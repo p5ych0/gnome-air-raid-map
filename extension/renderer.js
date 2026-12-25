@@ -80,11 +80,10 @@ async function deleteFrames(runtimeDir, pid) {
 
 export class Renderer {
     // onFrame(message) returns true if the picture is shown or not needed, and false for a
-    // bad file. onSilent() runs once after silenceMs without {}. onCurrent() runs at each {}.
+    // bad file. onSilent() runs once after 90 s without {}. onCurrent() runs at each {}.
     // onStopped() runs after each end of a helper process, but not after stop().
     // Each of them can call stop(). clock() returns the time in ms.
-    constructor({argv, runtimeDir, onFrame, onSilent, onCurrent, onStopped, clock = monotonicMs,
-        silenceMs = 90000}) {
+    constructor({argv, runtimeDir, onFrame, onSilent, onCurrent, onStopped, clock = monotonicMs}) {
         this._argv = argv;
         this._runtimeDir = runtimeDir;
         this._onFrame = onFrame;
@@ -92,7 +91,6 @@ export class Renderer {
         this._onCurrent = onCurrent;
         this._onStopped = onStopped;
         this._clock = clock;
-        this._silenceMs = silenceMs;
         this._rules = null; // null: stopped.
         this._helper = null;
         this._checkTimer = 0;
@@ -102,7 +100,7 @@ export class Renderer {
 
     start() {
         if (this._checkTimer) return;
-        this._rules = new Rules(this._clock(), this._silenceMs);
+        this._rules = new Rules(this._clock());
         this._isSilent = false;
         this._watch();
         this._spawn();
@@ -246,7 +244,7 @@ export class Renderer {
         });
     }
 
-    // Reads the next line only when this one is done, and after "shown" for a picture.
+    // Reads the line after a picture only after "shown".
     _receive(helper, line) {
         const message = parseMessage(line, this._runtimeDir);
         if (!message) {
@@ -256,8 +254,9 @@ export class Renderer {
         if (!message.path) {
             this._rules.current(this._clock());
             this._isSilent = false;
+            // Before onCurrent: an error in it must not end the reads. The next {} calls it again.
+            this._read(helper);
             this._onCurrent();
-            if (this._helper === helper) this._read(helper);
             return;
         }
         this._rules.message(this._clock());

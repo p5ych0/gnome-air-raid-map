@@ -114,6 +114,7 @@ extension/   Runs inside gnome-shell
   renderer.js        Starts, watches, and restarts the helper
   mapLayer.js        Puts the map on the background actors
   banner.js          The failure banner
+  bannerText.js      Its text, fonts, and colors; imports nothing
   corners.js         Rounded corners in the overview
 renderer/    The helper process: gjs -m renderer/main.js
   main.js            The loop: poll, draw, send

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The live air-raid map on the desktop background. A helper process draws the map
-// (renderer.js), and GNOME Shell shows its pictures (mapLayer.js).
+// (renderer.js), and GNOME Shell shows its pictures (mapLayer.js), or a banner when they are
+// not current.
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
@@ -18,8 +19,8 @@ export default class AirRaidMapExtension extends Extension {
             argv: ['gjs', '-m', GLib.build_filenamev([this.path, 'renderer', 'main.js']), this.uuid],
             runtimeDir: GLib.build_filenamev([GLib.get_user_runtime_dir(), this.uuid]),
             onFrame: message => this._layer.show(message),
-            onSilent: () => {},
-            onCurrent: () => {},
+            onSilent: () => this._layer.setBanner(true),
+            onCurrent: () => this._layer.setBanner(false),
             onStopped: () => this._layer.dropMaps(),
         });
         this._renderer.start();
