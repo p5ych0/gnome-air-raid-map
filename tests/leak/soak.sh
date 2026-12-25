@@ -335,11 +335,11 @@ check_helper() {
     local line pid live away age
     line=$(last_line "$(out_of extension)/helper.tsv")
     pid=$(cut -f3 <<< "$line")
-    if [ "${pid:-0}" != 0 ]; then
+    if [[ $pid =~ ^[1-9][0-9]*$ ]]; then
         [ "$pid" = "${helper_pid:-$pid}" ] || log "NOTE: extension: the helper PID changed: $helper_pid -> $pid"
         helper_pid=$pid
     fi
-    live=$(awk -F '\t' '!/^#/ && $3 > 0 { t = $1 } END { print t }' "$(out_of extension)/helper.tsv" 2> /dev/null)
+    live=$(awk -F '\t' '!/^#/ && $3 ~ /^[1-9][0-9]*$/ { t = $1 } END { print t }' "$(out_of extension)/helper.tsv" 2> /dev/null)
     away=$(($(date +%s) - ${live:-${registered[extension]}}))
     if [ $away -gt "$MAX_SAMPLE_AGE" ]; then
         log "FAIL: extension: no helper for $away s (more than $MAX_SAMPLE_AGE s)"

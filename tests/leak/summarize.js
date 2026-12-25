@@ -50,7 +50,7 @@
 //   sample; the largest value in the second half is at most 8,100 KB more than in the first
 //   half, for the anonymous + shmem PSS and for the runtime folder; each GC probe found a map
 //   on every wallpaper actor; the journal is complete. REVIEW lines: a restart of the helper,
-//   samples without a helper or with an error in a feed, each different journal message of
+//   samples without a helper, with more than one, or with an error in a feed, each different journal message of
 //   the extension or its helper, each different message of the Shell during the soak that the
 //   control does not have or has much less, and data that did not come from NEPTUN.
 //
@@ -457,13 +457,15 @@ function extensionChecks(role, control) {
         print(`REVIEW: ${name}: the data did not come from NEPTUN (data source: ${role.source ?? 'unknown'})`);
 
     const rows = readTable(file(role.dir, 'helper.tsv'), {optional: true});
-    const here = rows.filter(r => r.helper_pid !== 0);
+    const here = rows.filter(r => r.helper_pid > 0);
     const isNumber = value => typeof value === 'number';
-    // The values of the process, and those of its files, which each row has.
+    // The values of the process, and those of its files. Only the error of a feed can be
+    // missing, in a sample without a helper.
     const good = here.filter(r => r.helper_pss_kb > 0 && r.helper_pss_anon_kb > 0 && isNumber(r.helper_pss_shmem_kb) &&
         isNumber(r.helper_cpu_s));
     const unreadable = here.length - good.length +
-        rows.filter(r => ![r.poll_age_s, r.feed_error, r.runtime_kb].every(isNumber)).length;
+        rows.filter(r => !(Number.isInteger(r.helper_pid) && r.helper_pid >= 0) ||
+            ![r.poll_age_s, r.runtime_kb].every(isNumber) || (r.helper_pid !== 0 && !isNumber(r.feed_error))).length;
     const gap = maxGap([first.elapsed_s, ...good.map(r => r.elapsed_s), last.elapsed_s]);
     const pids = [...new Set(here.map(r => r.helper_pid))];
     print(`helper of ${name}: ${rows.length} rows, ${good.length} with a helper and its values, PIDs ${pids.join(', ') || 'none'}`);
@@ -491,7 +493,18 @@ function extensionChecks(role, control) {
 
     // A leak is in the anonymous or in the shmem part. The whole PSS also changes when another
     // container of the same image starts or stops.
-    const own = r => r.helper_pss_anon_kb + r.helper_pss_shmem_kb;
+    // Helpers that run at the same time count together.
+    const samples = [...new Set(good.map(r => r.epoch))].map(epoch => {
+        const list = good.filter(r => r.epoch === epoch);
+        const sum = key => list.reduce((total, r) => total + r[key], 0);
+        return {elapsed_s: list[0].elapsed_s, helpers: list.length, pss: sum('helper_pss_kb'),
+            anon: sum('helper_pss_anon_kb'), shmem: sum('helper_pss_shmem_kb'), runtime_kb: list[0].runtime_kb};
+    });
+    const several = samples.filter(r => r.helpers > 1);
+    if (several.length)
+        print(`REVIEW: ${name}: more than one helper in ${several.length} samples (first at ${hms(several[0].elapsed_s)}, ` +
+            `last at ${hms(several[several.length - 1].elapsed_s)}); it needs a known cause`);
+    const own = r => r.anon + r.shmem;
     const halvesOf = list => [r => r.elapsed_s < role.cut / 2, r => r.elapsed_s >= role.cut / 2]
         .map(isIn => list.filter(r => r.elapsed_s <= role.cut && isIn(r)));
     const most = (list, value) => Math.max(...list.map(value));
@@ -502,16 +515,16 @@ function extensionChecks(role, control) {
             `${name}: ${what} in the second half is at most ${HELPER_LIMIT_KB} KB more than in the first half ` +
             `(${fixed(after - before, 0)} KB)`);
     };
-    for (const [i, half] of halvesOf(good).entries()) {
+    for (const [i, half] of halvesOf(samples).entries()) {
         if (half.length === 0) continue;
         print(`  ${i ? 'second' : 'first'} half: ${half.length} samples; largest PSS KB: anonymous + shmem ${most(half, own)}, ` +
-            `anonymous ${most(half, r => r.helper_pss_anon_kb)}, shmem ${most(half, r => r.helper_pss_shmem_kb)}, ` +
-            `whole ${most(half, r => r.helper_pss_kb)} (not judged); runtime folder ${most(half, r => r.runtime_kb)} KB`);
+            `anonymous ${most(half, r => r.anon)}, shmem ${most(half, r => r.shmem)}, ` +
+            `whole ${most(half, r => r.pss)} (not judged); runtime folder ${most(half, r => r.runtime_kb)} KB`);
     }
     // The largest CPU time of each process counts from its start.
     const cpu = pids.reduce((sum, pid) => sum + Math.max(0, ...good.filter(r => r.helper_pid === pid).map(r => r.helper_cpu_s)), 0);
     print(`  CPU time of the helper: ${fixed(cpu)} s (it is a part of the Shell service below)`);
-    judge(good, own, 'the largest anonymous + shmem PSS of the helper');
+    judge(samples, own, 'the largest anonymous + shmem PSS of the helper');
     judge(rows, r => r.runtime_kb, 'the largest size of the runtime folder');
 
     const journal = readJournal(file(role.dir, 'shell-journal.txt'));

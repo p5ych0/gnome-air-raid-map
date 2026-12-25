@@ -71,7 +71,7 @@
 #   helper.tsv   only in the extension container, after each sample: one row for each helper
 #                process of the extension in the Shell service (PID, PSS, CPU time, the
 #                anonymous and shmem parts of the PSS), with the age of feeds.json, 1 if one
-#                of the feeds in it has an error (else 0), and the size of the runtime folder
+#                of the feeds in it has an error (else 0; empty if it is not readable), and the size of the runtime folder
 #                of the extension. Without a helper, the row has the PID 0 and no values of
 #                the process. The sampler does not sample during a draw (see sample_helper).
 #   journal.txt        the journalctl --user lines of the two units.
@@ -295,11 +295,21 @@ is_helper() {
     [[ $(tr '\0' ' ' 2> /dev/null < "/proc/$1/cmdline") == *"/$UUID/renderer/main.js "* ]]
 }
 
+# 1 if a feed in feeds.json has an error, else 0. Nothing if the file does not have both feeds.
+feed_error() {
+    gjs -c 'const [, bytes] = imports.gi.GLib.file_get_contents(ARGV[0]);
+        const {alerts, threats} = JSON.parse(new TextDecoder().decode(bytes));
+        const errors = [alerts.error, threats.error];
+        if (!errors.every(error => typeof error === "string")) throw new Error("no error text");
+        print(errors.some(error => error !== "") ? 1 : 0);' "$FEEDS" 2> /dev/null
+}
+
 # sample_helper <control group of the Shell service>. For less than 1 s after each save of
 # feeds.json, the helper has 14 MB more: the buffers of the picture that it draws. So this
 # waits until the save is 5 s old, for 10 s at most, and reads again if a save came meanwhile.
+# After a save during the second read too, the sample has no row.
 sample_helper() {
-    local p id now age='' memory cpu rows feeds try i
+    local p id now age='' memory cpu rows feeds settled=0 try i
     for try in 1 2; do
         for ((i = 0; ; i++)); do
             id=$(last_poll) now=$(date +%s)
@@ -307,7 +317,7 @@ sample_helper() {
             [ -n "$id" ] && [ "$age" -lt 5 ] && [ $i -lt 10 ] || break
             sleep 1
         done
-        feeds=$(printf '%s\t%s\t%s' "$age" "$(grep -csE '"error":"[^"]' "$FEEDS")" \
+        feeds=$(printf '%s\t%s\t%s' "$age" "$(feed_error)" \
             "$(du -sk "$TEST_RUNTIME/$UUID" 2> /dev/null | cut -f1)")
         rows=()
         for p in $(cat "$CGROUPS$1/cgroup.procs" 2> /dev/null); do
@@ -319,8 +329,12 @@ sample_helper() {
             is_helper "$p" || continue
             rows+=("$p"$'\t'"${memory%%$'\t'*}"$'\t'"$cpu"$'\t'"${memory#*$'\t'}")
         done
-        [ "$(last_poll)" != "$id" ] || break
+        if [ "$(last_poll)" = "$id" ]; then settled=1; break; fi
     done
+    if [ $settled -eq 0 ]; then
+        echo "$(date -Is) no helper sample: a poll came during both reads" >> "$OUT/sampler.log"
+        return
+    fi
     [ ${#rows[@]} -gt 0 ] || rows=($'0\t\t\t\t')
     for p in "${rows[@]}"; do
         printf '%s\t%s\t%s\t%s\n' "$now" "$((now - start))" "$p" "$feeds" >> "$OUT/helper.tsv"

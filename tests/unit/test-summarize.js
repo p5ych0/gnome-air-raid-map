@@ -268,7 +268,7 @@ const journalLine = (t, message, source = 'gnome-shell[4242]') =>
 const SHELL_LINE = journalLine(-9, 'Running GNOME Shell');
 
 // extension, control: options of the roles of soakFiles. helper(t): the fields of the row of
-// helper.tsv at that time that are not as in a good soak, or null for no row. covered: the
+// helper.tsv at that time that are not as in a good soak, an array for more than one row, or null for no row. covered: the
 // last column of gc.tsv, for each probe. journal, controlJournal: more lines of
 // shell-journal.txt. replace: other files, or null for no file.
 function extensionSoak({extension = {}, control = {}, helper = () => ({}), covered = () => 'true', journal = '',
@@ -278,8 +278,7 @@ function extensionSoak({extension = {}, control = {}, helper = () => ({}), cover
     const files = Object.fromEntries(Object.entries(all).map(([name, value]) => [name.replace('updater/', 'extension/'), value]));
     const rows = [];
     for (let t = 0; t <= 4 * 3600; t += 60) {
-        const row = helper(t);
-        if (row) rows.push([START + t, t, row.pid ?? 777, row.pss ?? 60000, row.cpu ?? (0.005 * t).toFixed(2),
+        for (const row of [helper(t)].flat().filter(r => r)) rows.push([START + t, t, row.pid ?? 777, row.pss ?? 60000, row.cpu ?? (0.005 * t).toFixed(2),
             row.anon ?? 30000, row.shmem ?? 5000, row.age ?? 10, row.error ?? 0, row.runtime ?? 6100]);
     }
     const [header, ...probes] = files['extension/gc.tsv'].trimEnd().split('\n');
@@ -374,6 +373,16 @@ test('extension: samples with an error in a feed give one REVIEW line', () => {
     assertEqual(result.status, 0, 'exit status');
 });
 
+test('extension: the memory of helpers that run at the same time counts together', () => {
+    // From 3 h, three helpers. Each one has 35,000 KB, as the one before.
+    const several = [777, 778, 779].map(pid => ({pid}));
+    const result = extensionSoak({helper: t => (t >= 10800 ? several : {})});
+    assertEqual(verdictOf(result, HELPER_MEMORY), 'FAIL');
+    assertTrue(result.output.includes('(70000 KB)'), `the rise in:\n${result.output}`);
+    assertTrue(reviews(result).some(line => line.includes('more than one helper in 61 samples (first at 3h00m, last at 4h00m)')),
+        `REVIEW lines in:\n${result.output}`);
+});
+
 test('extension: a restart of the helper gives a REVIEW line', () => {
     const result = extensionSoak({helper: t => ({pid: t < 7200 ? 777 : 888})});
     assertEqual(reviews(result).length, 1, `REVIEW lines in:\n${result.output}`);
@@ -382,7 +391,7 @@ test('extension: a restart of the helper gives a REVIEW line', () => {
 });
 
 test('extension: a sample without a helper gives a REVIEW line', () => {
-    const result = extensionSoak({helper: t => (t === 7200 ? NO_HELPER : {})});
+    const result = extensionSoak({helper: t => (t === 7200 ? {...NO_HELPER, error: ''} : {})});
     assertEqual(reviews(result).length, 1, `REVIEW lines in:\n${result.output}`);
     assertTrue(/extension: no helper in 1 sample.*2h00m/.test(reviews(result)[0]), reviews(result)[0]);
     assertEqual(verdictOf(result, HELPER_DATA), 'PASS');
@@ -401,6 +410,10 @@ test('extension: missing or damaged helper data fails', () => {
         'a shmem PSS that is not readable': {helper: t => (t === 6000 ? {shmem: ''} : {})},
         'a feed error that is not known': {helper: t => (t === 6000 ? {error: ''} : {})},
         'a size of the runtime folder that is not readable': {helper: t => (t === 6000 ? {runtime: ''} : {})},
+        'a blank PID': {helper: t => (t === 6000 ? {pid: ''} : {})},
+        'a negative PID': {helper: t => (t === 6000 ? {pid: -1} : {})},
+        'a PID that is not a whole number': {helper: t => (t === 6000 ? {pid: 7.5} : {})},
+        'a blank PID without values': {helper: t => (t === 6000 ? {...NO_HELPER, pid: ''} : {})},
         'a PSS of 0': {helper: t => (t === 6000 ? {pss: 0} : {})},
         'a CPU time that is not readable': {helper: t => (t === 6000 ? {cpu: ''} : {})},
     };

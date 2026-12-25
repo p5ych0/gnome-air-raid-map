@@ -189,6 +189,8 @@ const watchHelper = (rows, more = '') => soakWith({
 test('the watcher stops the soak when the helper of the extension is gone or does not poll', () => {
     const cases = [
         ['no helper for 200 s', [[200, 777, 10], [0, 0, 10]], /FAIL: extension: no helper for 20\d s/],
+        ['a blank PID for 200 s', [[200, 777, 10], [0, '', 10]], /FAIL: extension: no helper for 20\d s/],
+        ['a PID that is a text for 200 s', [[200, 777, 10], [0, 'x', 10]], /FAIL: extension: no helper for 20\d s/],
         ['no helper for 100 s', [[100, 777, 10], [0, 0, 10]], null],
         ['no poll for 151 s', [[0, 777, 151]], /FAIL: extension: the helper does not poll \(last poll 151 s ago/],
         ['a poll 150 s ago', [[0, 777, 150]], null],
@@ -431,13 +433,13 @@ const FAKES = {
         for c in $RESTART; do [ "$c" != $n ] || echo 0 > "$STATE/pid"; done
         for c in $POLL; do [ "$c" != $n ] || echo $n > "$FEEDS"; done
         echo "(true, 'true')"`,
-    // GONE: the helper ends just before the sampler reads its memory. DRAW: at the first such
-    // read, the helper polls.
+    // GONE: the helper ends just before the sampler reads its memory. DRAW: the helper polls
+    // at that number of such reads, from the first.
     awk: `if [[ $* == *Pss_Shmem*/smaps_rollup ]]; then
             file=\${!#}
             if tr '\\0' ' ' < "\${file%/*}/cmdline" | grep -q renderer/main.js; then
                 echo read >> "$STATE/reads"
-                [ "$DRAW" != 1 ] || [ "$(wc -l < "$STATE/reads")" != 1 ] || touch -d '30 seconds ago' "$FEEDS"
+                [ "$(wc -l < "$STATE/reads")" -gt "$DRAW" ] || touch -d '30 seconds ago' "$FEEDS"
                 if [ "$GONE" = 1 ]; then
                     pid=\${file#/proc/}
                     kill -KILL "\${pid%/*}"
@@ -461,7 +463,7 @@ const FAKES = {
 // the PIDs of the helpers.
 function probeWith({updater = true, bump = [], activate = [], idle = [], restart = [], failedRead = false,
     trim = 'ok\tmalloc_trim returned 1', extension = false, feeds = true, feedsText = '{"error":""}',
-    helperPolls = true, poll = [], covered = 'true', age = false, gone = false, draw = false, helpers = 0,
+    helperPolls = true, poll = [], covered = 'true', age = false, gone = false, draw = 0, helpers = 0,
     journalFails = false} = {}) {
     const dir = GLib.dir_make_tmp('air-raid-sampler-XXXXXX');
     const shell = new Gio.Subprocess({argv: [REAL_SLEEP, '60'], flags: Gio.SubprocessFlags.NONE});
@@ -499,7 +501,7 @@ function probeWith({updater = true, bump = [], activate = [], idle = [], restart
             IDLE: idle.join(' '), RESTART: restart.join(' '), FAILED_READ: failedRead ? '1' : '', TRIM_RESULT: trim,
             GNOME_TEST_SOAK_OUT: `${dir}/out`, FEEDS: feedsPath, POLL: poll.join(' '),
             HELPER_POLLS: extension && feeds && helperPolls ? '1' : '', COVERED: covered, AGE: age ? '1' : '',
-            GONE: gone ? '1' : '', DRAW: draw ? '1' : '',
+            GONE: gone ? '1' : '', DRAW: `${draw}`,
             GNOME_TEST_SOAK_ROLE: extension ? 'extension' : 'updater', GNOME_TEST_SOAK_RUNTIME: `${dir}/run`,
             GNOME_TEST_SOAK_CGROUPS: `${dir}/cgroup`, FAKE_CGROUP: helpers ? '/shell' : '',
             GNOME_TEST_SOAK_CURSOR_DIR: `${dir}/cursors`, GNOME_TEST_SOAK_POWEROFF: '0',
@@ -669,6 +671,8 @@ test('extension: helper.tsv shows an error in a feed', () => {
     const error = feedsText => probeWith({updater: false, extension: true, helperPolls: false, feedsText}).helper[1][8];
     assertEqual(error('{"alerts":{"error":""},"threats":{"error":""}}'), '0');
     assertEqual(error('{"alerts":{"error":""},"threats":{"error":"HTTP 502"}}'), '1');
+    for (const text of ['', '{"alerts":{"error":""},"thr', '{"alerts":{"error":""}}', '{"alerts":{"error":""},"threats":{"error":null}}'])
+        assertEqual(error(text), '', `not readable: ${text}`);
     assertEqual(probeWith({updater: false, extension: true, feeds: false}).helper[1].slice(7, 9).join(), ',', 'no file');
 });
 
@@ -680,10 +684,17 @@ test('extension: the sampler does not sample the helper just after a poll, when 
     // The feeds stay new: a row comes after 10 fake seconds.
     assertEqual(probeWith(options).helper.length, 2, 'lines of helper.tsv');
     // A poll during the read: the sampler reads again.
-    const {helper, reads} = probeWith({...options, age: true, draw: true});
+    const {helper, reads} = probeWith({...options, age: true, draw: 1});
     assertEqual(reads, 2, 'reads of the memory of the helper');
     assertEqual(helper.length, 2, 'lines of helper.tsv');
     assertTrue(Number(helper[1][7]) < 60, `poll_age_s: ${helper[1][7]}`);
+});
+
+test('extension: polls during both reads give no row, and a line in sampler.log', () => {
+    const {helper, reads, log} = probeWith({updater: false, extension: true, helpers: 1, helperPolls: false, age: true, draw: 2});
+    assertEqual(reads, 2, 'reads of the memory of the helper');
+    assertEqual(helper.length, 1, 'lines of helper.tsv');
+    assertEqual(log.filter(line => / no helper sample: a poll came during both reads$/.test(line)).length, 1, log.join('\n'));
 });
 
 test('the other roles have no helper.tsv', () => {
