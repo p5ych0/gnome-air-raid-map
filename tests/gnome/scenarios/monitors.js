@@ -5,7 +5,7 @@
 // Usage (in the GNOME session): gjs -m monitors.js <scale> [<scale> ...]
 // The scales are for the monitors in the order of --virtual-monitor (connectors
 // Meta-0, Meta-1, ...). The first monitor is primary; the monitors are side by
-// side from x = 0, top-aligned, in their current modes, not rotated.
+// side from x = 0, top-aligned, in their current modes, not rotated. Scale 0 turns a monitor off.
 // Prints the monitors as the Shell must show them, sorted by x:
 // [[x, y, width, height, scale], ...] (Main.layoutManager.monitors units).
 import Gio from 'gi://Gio';
@@ -13,7 +13,7 @@ import GLib from 'gi://GLib';
 import System from 'system';
 
 const scales = ARGV.map(Number);
-if (scales.length === 0 || !scales.every(s => s > 0)) {
+if (scales.length === 0 || !scales.every(s => s >= 0)) {
     printerr('usage: monitors.js <scale> [<scale> ...]');
     System.exit(2);
 }
@@ -37,8 +37,10 @@ const logical = props['layout-mode'] !== 2;
 
 let x = 0;
 const expected = [];
-const config = monitors.map(([[connector], modes], i) => {
-    const mode = modes.find(m => m[6]['is-current']);
+const config = monitors.flatMap(([[connector], modes], i) => {
+    if (scales[i] === 0) return [];
+    // A monitor that is off has no current mode.
+    const mode = modes.find(m => m[6]['is-current']) ?? modes.find(m => m[6]['is-preferred']);
     const [id, width, height, , , supported] = mode;
     const scale = scales[i];
     if (!supported.some(s => Math.abs(s - scale) < 1e-6)) {
@@ -50,7 +52,7 @@ const config = monitors.map(([[connector], modes], i) => {
     const entry = [x, 0, scale, 0, i === 0, [[connector, id, {}]]];
     expected.push([x, 0, w, h, scale]);
     x += w;
-    return entry;
+    return [entry];
 });
 
 call('ApplyMonitorsConfig', new GLib.Variant('(uua(iiduba(ssa{sv}))a{sv})', [serial, 1, config, {}]));

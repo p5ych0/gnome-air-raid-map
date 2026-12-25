@@ -9,6 +9,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {BackgroundManager} from 'resource:///org/gnome/shell/ui/background.js';
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {addCorners} from './corners.js';
 
 const rectOf = ({x, y, width, height}) => `${x},${y} ${width}x${height}`;
 
@@ -119,5 +120,11 @@ export class MapLayer {
         background.add_child(actor);
         this._actors.set(actor, rect);
         actor.connect('destroy', () => this._actors.delete(actor));
+        // A map with square corners is better than no map.
+        try {
+            addCorners(actor, background.content);
+        } catch (e) {
+            console.warn(`gnome-air-raid-map: cannot round the corners: ${e.message}`);
+        }
     }
 }

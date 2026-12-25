@@ -67,7 +67,7 @@ test('the package has the license, and every script has its line', () => {
 
 test('the code in GNOME Shell imports only allowed modules', () => {
     const shell = scripts.filter(name => !name.includes('/'));
-    assertDeepEqual(shell.sort(), ['extension.js', 'mapLayer.js', 'renderer.js', 'rules.js']);
+    assertDeepEqual(shell.sort(), ['corners.js', 'extension.js', 'mapLayer.js', 'renderer.js', 'rules.js']);
     for (const name of shell) {
         assertTrue(!/\bimports\./.test(files.get(name)), `${name} uses the old imports`);
         for (const module of importsOf(name))
