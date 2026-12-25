@@ -147,6 +147,34 @@ test('offline with valid cache uses the cache', () => withFixture(async ({server
     assertDeepEqual(result.warnings, []);
 }));
 
+// The helper of the extension asks again at each poll until the server answers.
+test('checked tells if the server answered for both files', () => withFixture(async ({server, dir, session}) => {
+    const load = now => loadGeometry(session, server.base, dir, now);
+    const hits = () => ['/oblasts.geojson', '/raions.geojson'].map(name => server.hits.get(name));
+    const hour = 3600000;
+    assertEqual((await load(hour)).checked, true, 'a download');
+    assertEqual((await load(hour + 60000)).checked, true, 'a fresh cache');
+    assertEqual((await load(2 * hour)).checked, true, 'a 304');
+    assertDeepEqual(hits(), [2, 2]);
+    server.setRoute('/oblasts.geojson', {status: 503});
+    assertEqual((await load(3 * hour)).checked, false, 'one failed request');
+    assertDeepEqual(hits(), [3, 3]);
+    assertEqual((await load(3 * hour + 30000)).checked, false, 'the next failed request');
+    assertDeepEqual(hits(), [4, 3], 'one more request, only for the failed file');
+    server.setRoute('/oblasts.geojson', {body: 'not JSON'});
+    assertEqual((await load(3 * hour + 60000)).checked, true, 'invalid JSON');
+    server.setRoute('/raions.geojson', {body: '{}'});
+    assertEqual((await load(4 * hour)).checked, true, 'invalid boundaries');
+}));
+
+test('a download that the cache cannot keep is checked', () => withFixture(async ({server, dir, session}) => {
+    // A folder at the path of a file: the write fails, also for root.
+    for (const name of ['oblasts', 'raions']) GLib.mkdir_with_parents(`${path(dir, `${name}.geojson`)}/x`, 0o700);
+    const result = await loadGeometry(session, server.base, dir, 1000000);
+    assertEqual(result.warnings.length, 2);
+    assertEqual(result.checked, true);
+}));
+
 // Boundary routes without an ETag, like the directory fixture server.
 function withoutEtags(server) {
     server.setRoute('/oblasts.geojson', {body: collection('region', 'o1')});

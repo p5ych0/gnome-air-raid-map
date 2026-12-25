@@ -65,8 +65,10 @@ const versionOf = (oblasts, raions) => `${oblasts.version}|${raions.version}`;
 // file text. Other fields of an older file are not written back.
 const entryOf = known => ({etag: known.etag, checkedAt: known.checkedAt, sha256: known.sha256});
 
-// Returns {geometry, version, entry, changed, warning}. warning is the error of a
-// cache write that failed, the error of an invalid 200 answer, or ''.
+// Returns {geometry, version, entry, changed, checked, warning}. checked is false if a
+// valid cached file replaced a failed request. An invalid 200 answer is also a check: it
+// comes from the server, and a download at each poll does not repair it. warning is the error
+// of a cache write that failed, the error of an invalid 200 answer, or ''.
 async function loadOne(session, url, path, entry, now) {
     const cached = loadValid(path);
     // The entry applies only to the file that has its hash: the file can change without
@@ -76,7 +78,8 @@ async function loadOne(session, url, path, entry, now) {
     const known = cached && entry && typeof entry.etag === 'string' && entry.sha256 === cached.version ? entry : null;
     if (cached && known && typeof known.checkedAt === 'number' &&
         now - known.checkedAt >= 0 && now - known.checkedAt < MAX_CACHE_AGE_MS)
-        return {geometry: cached.geometry, version: cached.version, entry: entryOf(known), changed: false, warning: ''};
+        return {geometry: cached.geometry, version: cached.version, entry: entryOf(known), changed: false,
+            checked: true, warning: ''};
     // The entry for the file on disk now.
     const kept = known ? entryOf(known) : {etag: '', checkedAt: 0, sha256: cached ? cached.version : ''};
     // A failed request or an invalid download keeps a valid cached file. After an
@@ -88,7 +91,7 @@ async function loadOne(session, url, path, entry, now) {
         if (!cached) throw error;
         return {geometry: cached.geometry, version: cached.version,
             entry: answered ? {...kept, checkedAt: now} : kept, changed: answered,
-            warning: answered ? error.message : ''};
+            checked: answered, warning: answered ? error.message : ''};
     };
     let result;
     try {
@@ -99,7 +102,7 @@ async function loadOne(session, url, path, entry, now) {
     // getJson sends If-None-Match only with a non-empty ETag. Any other 304 is a failed request.
     if (result.status === 304 && cached && known && known.etag)
         return {geometry: cached.geometry, version: cached.version,
-            entry: {...entryOf(known), checkedAt: now}, changed: true, warning: ''};
+            entry: {...entryOf(known), checkedAt: now}, changed: true, checked: true, warning: ''};
     if (result.status === 304) return keepCache(new Error('Unexpected HTTP 304'), false);
     let geometry;
     try {
@@ -114,16 +117,18 @@ async function loadOne(session, url, path, entry, now) {
     } catch (e) {
         // A full or read-only cache does not lose a valid download. The entry stays
         // the entry of the file on disk: the new ETag must not point to old content.
-        return {geometry, version, entry: kept, changed: false, warning: e.message};
+        return {geometry, version, entry: kept, changed: false, checked: true, warning: e.message};
     }
-    return {geometry, version, entry: {etag: result.etag || '', checkedAt: now, sha256: version}, changed: true, warning: ''};
+    return {geometry, version, entry: {etag: result.etag || '', checkedAt: now, sha256: version}, changed: true,
+        checked: true, warning: ''};
 }
 
 const boundaryPath = (cacheDir, name) => GLib.build_filenamev([cacheDir, `${name}.geojson`]);
 
-// Returns {geometry, version, warnings}. warnings has one line for each cache
-// write that failed and for each invalid 200 answer that the cache replaced; the
-// boundaries are valid all the same.
+// Returns {geometry, version, checked, warnings}. checked is true if the server
+// answered for both files now or less than MAX_CACHE_AGE_MS ago. warnings has one line for
+// each cache write that failed and for each invalid 200 answer that the cache replaced;
+// the boundaries are valid all the same.
 export async function loadGeometry(session, base, cacheDir, now) {
     const metaPath = GLib.build_filenamev([cacheDir, 'geometry.json']);
     const meta = readJson(metaPath, {}) || {};
@@ -142,6 +147,7 @@ export async function loadGeometry(session, base, cacheDir, now) {
     return {
         geometry: {oblasts: oblasts.geometry, raions: raions.geometry},
         version: versionOf(oblasts, raions),
+        checked: oblasts.checked && raions.checked,
         warnings,
     };
 }
