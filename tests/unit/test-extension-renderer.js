@@ -129,6 +129,9 @@ async function withRenderer(script, fn, options = {}) {
         Object.assign(GLib, {timeout_add, timeout_add_seconds});
         await until(() => !t.pids().some(isRunning), 'the end of the helpers');
         await until(() => pipes() === PIPES, 'the close of all pipes');
+        // removeTree fails if the Renderer deletes a file at the same moment.
+        await until(() => !names(`${dir}/run`).some(name => t.pids().some(pid => name.startsWith(`frame-${pid}-`))),
+            'the delete of all pixel files');
         removeTree(dir);
     }
     // A remove of a timer that is gone gives this error of GLib.
