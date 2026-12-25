@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# The GNOME soak (spec 7.4, checks 4 and 5; plan Task 11). Starts three containers of
-# the Fedora 44 image at the same time, each with a headless GNOME session at
+# The GNOME soak (spec 7.4, checks 4 and 5; plan Task 11; and section 7 of
+# 2026-12-24-shell-extension-design.md). Starts one container for each role, all of
+# the Fedora 44 image and at the same time, each with a headless GNOME session at
 # 1920x1080 under a real systemd user manager (tests/gnome/run-systemd.sh, scenario
 # soak), with the roles:
 #   updater            install.sh; the real timer runs the updater every 30 s against NEPTUN
 #   updater-unchanged  the same, with AIR_RAID_MAP_LABEL_MODE=unchanged (a drop-in)
-#   control            the same session without the updater
+#   extension          the GNOME Shell extension; its helper polls NEPTUN every 30 s
+#   control            the same session without the updater and the extension
 # Each samples gnome-shell every 60 s, and makes a GC probe in gnome-shell every
 # GNOME_TEST_SOAK_GC_INTERVAL s (default 3600): three proven garbage collections, then
 # malloc_trim(0), then a sample (tests/gnome/soak-sampler.sh). Each container stops
@@ -22,7 +24,9 @@
 # ok|fail TAB <detail>"); the gdb output goes to <role>/trim-gdb.log. Without gdb, the
 # answer is "fail".
 #
-# Usage: tests/leak/soak.sh <seconds>
+# Usage: tests/leak/soak.sh <seconds> [<role> ... control]
+#   Without roles: updater updater-unchanged control. For the extension: extension control.
+#   The containers use the files of this checkout: do not change it during the soak.
 #   Start the 24-hour soak in the background, with no host suspend:
 #     nohup systemd-inhibit --what=sleep:idle --who=gnome-air-raid-map-soak \
 #         --why='gnome-air-raid-map soak' tests/leak/soak.sh 86400 >> tests/gnome/out/soak-nohup.log 2>&1 &
@@ -39,9 +43,12 @@
 # GNOME_TEST_SOAK_POLL s, default 30): "soak: ... FAIL: ..." when a container stops
 # early, gnome-shell is gone, or the last sample of a running sampler is older than
 # 150 s (the script then removes all containers and exits 1), and
-# "soak: ... NOTE: ..." for each updater run that did not succeed; "soak: ... done"
+# "soak: ... NOTE: ..." for each updater run that did not succeed, and for a new PID of
+# the helper of the extension; "soak: ... done"
 # at the end. A sampler that wrote no sample at all is the same failure: the age
-# counts from the time the script registered the container of the role. If the script
+# counts from the time the script registered the container of the role. The same failure
+# is a helper of the extension that is gone, or that did not poll, for more than 150 s
+# (helper.tsv). If the script
 # stops early (a signal, an error), it writes "FAIL: soak.sh stopped" and the file
 # <folder>/aborted, stops the launchers that still run, and removes every container
 # whose name starts with the prefix of this soak (also a container that no launcher
@@ -52,8 +59,6 @@ set -u -o pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 IMAGE=fedora44
-ROLES=(updater updater-unchanged control)
-UPDATER_ROLES=(updater updater-unchanged)
 CHECKPOINT=${GNOME_TEST_SOAK_CHECKPOINT:-600}
 POLL=${GNOME_TEST_SOAK_POLL:-30}
 # The sampler writes a sample every 60 s. summarize.js fails a gap above 150 s
@@ -66,8 +71,29 @@ PROC=${GNOME_TEST_SOAK_PROC:-/proc}
 # The sampler waits 150 s for the answer.
 TRIM_LIMIT=120
 
-[ $# -eq 1 ] && [[ $1 =~ ^[1-9][0-9]*$ ]] || { echo "usage: $0 <seconds>" >&2; exit 2; }
+usage() {
+    echo "usage: $0 <seconds> [<role> ... control]" >&2
+    echo "roles: updater updater-unchanged extension control" >&2
+    exit 2
+}
+[ $# -ge 1 ] && [[ $1 =~ ^[1-9][0-9]*$ ]] || usage
 seconds=$1
+shift
+ROLES=("$@")
+[ $# -gt 0 ] || ROLES=(updater updater-unchanged control)
+UPDATER_ROLES=()
+has_extension=0
+for role in "${ROLES[@]}"; do
+    case $role in
+        updater | updater-unchanged) UPDATER_ROLES+=("$role") ;;
+        extension) has_extension=1 ;;
+        control) ;;
+        *) usage ;;
+    esac
+done
+# Each role one time, and the control with at least one other role.
+[ -z "$(printf '%s\n' "${ROLES[@]}" | sort | uniq -d)" ] && [ ${#ROLES[@]} -ge 2 ] &&
+    [[ " ${ROLES[*]} " == *' control '* ]] || usage
 
 log() {
     echo "soak: $(date -Is) $*"
@@ -285,6 +311,12 @@ checkpoint() {
             "$(out_of "$role")/runs.tsv" 2> /dev/null || true)
         text+="; $role runs ${runs:-0}, not success $bad, last MemoryPeak ${peak:-none}"
     done
+    if [ $has_extension -eq 1 ]; then
+        line=$(last_line "$(out_of extension)/helper.tsv")
+        text+="; extension helper PID $(cut -f3 <<< "$line"), PSS $(cut -f4 <<< "$line") KB, CPU $(cut -f5 <<< "$line") s"
+        text+=", journal lines of the extension: "
+        text+=$(grep -c gnome-air-raid-map "$(out_of extension)/shell-journal.txt" 2> /dev/null)
+    fi
     log "$text"
 }
 
@@ -294,6 +326,30 @@ running() {
 
 sampler_ended() {
     grep -q 'sampler end' "$(out_of "$1")/sampler.log" 2> /dev/null
+}
+
+# The helper of the extension, in helper.tsv. A new PID gives a NOTE. Sets failed if there
+# was no helper, or no poll, for longer than the limit.
+helper_pid=
+check_helper() {
+    local line pid live away age
+    line=$(last_line "$(out_of extension)/helper.tsv")
+    pid=$(cut -f3 <<< "$line")
+    if [ "${pid:-0}" != 0 ]; then
+        [ "$pid" = "${helper_pid:-$pid}" ] || log "NOTE: extension: the helper PID changed: $helper_pid -> $pid"
+        helper_pid=$pid
+    fi
+    live=$(awk -F '\t' '!/^#/ && $3 > 0 { t = $1 } END { print t }' "$(out_of extension)/helper.tsv" 2> /dev/null)
+    away=$(($(date +%s) - ${live:-${registered[extension]}}))
+    if [ $away -gt "$MAX_SAMPLE_AGE" ]; then
+        log "FAIL: extension: no helper for $away s (more than $MAX_SAMPLE_AGE s)"
+        failed=1
+    fi
+    age=$(cut -f8 <<< "$line")
+    if [ -n "$line" ] && { ! [[ $age =~ ^[0-9]+$ ]] || [ "$age" -gt "$MAX_SAMPLE_AGE" ]; }; then
+        log "FAIL: extension: the helper does not poll (last poll ${age:-unknown} s ago, more than $MAX_SAMPLE_AGE s)"
+        failed=1
+    fi
 }
 
 start=$(date +%s)
@@ -333,6 +389,7 @@ while [ ${#done_role[@]} -lt ${#ROLES[@]} ]; do
                     log "FAIL: $role: the sampler stopped ($what, more than $MAX_SAMPLE_AGE s)"
                     failed=1
                 fi
+                [ "$role" != extension ] || check_helper
             fi
         elif sampler_ended "$role"; then
             done_role[$role]=1

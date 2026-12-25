@@ -61,8 +61,9 @@ const HEADER = ['epoch', 'elapsed_s', 'shell_pid', 'shell_pss_kb', 'shell_pss_an
 // malloc_trim(0) in gnome-shell (request 17), as soak-sampler.sh does. The fake container
 // has no PID namespace of its own: its "gnome-shell" is a sleep process on the host, so
 // its container PID is its host PID. pids: the host PID of the container init and the
-// container PID of gnome-shell in the request, for a fake proc folder.
-function sampler({age, ended = false, stopAfter = null, trim = false, pids = null}) {
+// container PID of gnome-shell in the request, for a fake proc folder. more: more lines of
+// the script.
+function sampler({age, ended = false, stopAfter = null, trim = false, pids = null, more = ''}) {
     // age null: the sampler writes the header, but no data row.
     return `#!/bin/bash
 out=$1
@@ -74,7 +75,7 @@ printf '# %s\\n' '${HEADER}' > "$out/samples.tsv"
 ${age === null ? '' : `printf '%s\\t0\\t4242\\t1000\\t500\\t10\\t2000\\t1.00\\t1500\\t3000000\\t1000000\\t0\\t0\\t\\n' \\
     $(($(date +%s) - ${age})) >> "$out/samples.tsv"`}
 echo "sampler start" > "$out/sampler.log"
-${ended ? 'echo "sampler end" >> "$out/sampler.log"' : ''}
+${more}${ended ? 'echo "sampler end" >> "$out/sampler.log"' : ''}
 ${stopAfter === null ? '' : `(sleep ${stopAfter}; echo "sampler end" >> "$out/sampler.log"; touch "$out/stopped"
     ${trim ? 'kill "$shell"' : ''}) > /dev/null 2>&1 &`}
 `;
@@ -87,9 +88,9 @@ function write(path, text, mode = 0o644) {
 }
 
 // Runs a copy of soak.sh for 5 s with a watcher poll of 1 s. roles: the sampler of each
-// role. env: more environment variables. Returns the exit status, the lines of soak.log,
+// role. env: more environment variables. args: the roles on the command line of soak.sh. Returns the exit status, the lines of soak.log,
 // the trim-result file of each role that has one, and the arguments of the fake gdb.
-function soakWith(roles, env = {}) {
+function soakWith(roles, env = {}, args = []) {
     const dir = GLib.dir_make_tmp('air-raid-soak-XXXXXX');
     try {
         write(`${dir}/tests/leak/soak.sh`, GLib.file_get_contents(SOAK)[1]);
@@ -106,7 +107,7 @@ function soakWith(roles, env = {}) {
         launcher.setenv('GNOME_TEST_SOAK_POLL', '1', true);
         for (const [name, value] of Object.entries(env))
             launcher.setenv(name, value.replace('@', dir), true);
-        const process = launcher.spawnv(['timeout', `${LIMIT_S}`, 'bash', `${dir}/tests/leak/soak.sh`, '5']);
+        const process = launcher.spawnv(['timeout', `${LIMIT_S}`, 'bash', `${dir}/tests/leak/soak.sh`, '5', ...args]);
         const [, output] = process.communicate_utf8(null, null);
         const log = `${dir}/tests/gnome/out/soak-latest/soak.log`;
         const read = path => (GLib.file_test(path, GLib.FileTest.EXISTS)
@@ -159,6 +160,63 @@ test('the watcher reports a sampler that wrote no sample since the start', () =>
     assertEqual(stopped.length, 1, `FAIL lines for the control sampler in:\n${output}`);
     assertTrue(!lines.some(line => / FAIL: updater(-unchanged)?: /.test(line)), `a FAIL line for a sampler that runs:\n${output}`);
     assertEqual(status, 1, 'exit status');
+});
+
+// Lines of a fake sampler that write helper.tsv. Each row: [age of the row in seconds, PID,
+// poll_age_s].
+const helperRows = (...rows) => `{ printf '# header\\n'; ${rows.map(([age, pid, poll]) =>
+    `printf '%s\\t0\\t${pid}\\t61234\\t1.50\\t30000\\t5000\\t${poll}\\t0\\t6100\\n' $(($(date +%s) - ${age}));`)
+    .join(' ')} } > "$out/helper.tsv"\n`;
+
+test('soak.sh runs only the roles of its arguments, and shows the helper of the extension', () => {
+    const helper = helperRows([0, 777, 10]);
+    const {status, output, lines} = soakWith({
+        extension: {age: 0, stopAfter: 3, more: helper}, control: {age: 0, stopAfter: 3},
+    }, {}, ['extension', 'control']);
+    assertEqual(status, 0, `exit status; output:\n${output}`);
+    assertTrue(lines.some(line => / start: 5 s, roles extension control, /.test(line)), `the roles in:\n${output}`);
+    assertTrue(lines.some(line => /; extension helper PID 777, PSS 61234 KB, CPU 1\.50 s/.test(line)),
+        `the helper in:\n${output}`);
+    assertTrue(!/updater/.test(lines.join('\n')), `no updater in:\n${output}`);
+});
+
+// Runs the roles extension and control for 3 s, with these rows in helper.tsv. more: more
+// lines of the fake sampler.
+const watchHelper = (rows, more = '') => soakWith({
+    extension: {age: 0, stopAfter: 3, more: helperRows(...rows) + more}, control: {age: 0, stopAfter: 3},
+}, {}, ['extension', 'control']);
+
+test('the watcher stops the soak when the helper of the extension is gone or does not poll', () => {
+    const cases = [
+        ['no helper for 200 s', [[200, 777, 10], [0, 0, 10]], /FAIL: extension: no helper for 20\d s/],
+        ['no helper for 100 s', [[100, 777, 10], [0, 0, 10]], null],
+        ['no poll for 151 s', [[0, 777, 151]], /FAIL: extension: the helper does not poll \(last poll 151 s ago/],
+        ['a poll 150 s ago', [[0, 777, 150]], null],
+        ['no feeds.json', [[0, 777, '']], /FAIL: extension: the helper does not poll \(last poll unknown s ago/],
+    ];
+    for (const [name, rows, expected] of cases) {
+        const {status, output, lines} = watchHelper(rows);
+        assertEqual(fails(lines).length > 0, expected !== null, `${name}: a FAIL line in:\n${output}`);
+        if (expected) assertTrue(lines.some(line => expected.test(line)), `${name}: ${expected} in:\n${output}`);
+        assertEqual(status, expected ? 1 : 0, `${name}: exit status`);
+    }
+});
+
+test('the watcher logs a NOTE for a new PID of the helper', () => {
+    const later = `(sleep 2; ${helperRows([0, 888, 10]).trim()}) > /dev/null 2>&1 &\n`;
+    const {status, output, lines} = watchHelper([[0, 777, 10]], later);
+    assertEqual(lines.filter(line => / NOTE: extension: the helper PID changed: 777 -> 888$/.test(line)).length, 1, output);
+    assertEqual(status, 0, 'exit status');
+});
+
+test('soak.sh refuses a wrong list of roles', () => {
+    const wrong = [['extension'], ['control'], ['updater', 'extension'], ['extension', 'extension', 'control'],
+        ['helper', 'control']];
+    for (const args of wrong) {
+        const {status, output, lines} = soakWith({}, {}, args);
+        assertEqual(status, 2, `exit status for ${args}; output:\n${output}`);
+        assertEqual(lines.length, 0, `soak.log for ${args}`);
+    }
 });
 
 // A fake launcher that is still starting when soak.sh gets SIGTERM. Like run-systemd.sh, it
@@ -320,7 +378,18 @@ const FAKES = {
     journalctl: 'exit 0',
     // runuser -u tester -- env -i VAR=value ... command args: runs the command.
     runuser: 'shift 5; while [[ $1 == *=* ]]; do shift; done; exec "$@"',
-    sleep: `id=$(cut -f1 "$OUT/trim-request" 2> /dev/null) && printf '%s\\t%s\\n' "$id" "$TRIM_RESULT" > "$OUT/trim-result"
+    // The arguments of sleep show where the sampler is: only its waits for a poll have 1 s.
+    // AGE: at the third call, the last poll is 60 s old. HELPER_POLLS: the helper polls when
+    // the sampler waits for a poll, that is before the Evals of each try.
+    sleep: `if [ "$AGE" = 1 ]; then
+            echo >> "$STATE/naps"
+            [ "$(wc -l < "$STATE/naps")" != 3 ] || touch -d '60 seconds ago' "$FEEDS"
+        fi
+        tries=$(grep -c 'GC probe try' "$OUT/sampler.log")
+        if [ "$HELPER_POLLS" = 1 ] && [ "$1" = 1 ] && [ "$(cat "$STATE/calls" 2> /dev/null || echo 0)" = $((6 * tries)) ]; then
+            echo 1 > "$FEEDS"
+        fi
+        id=$(cut -f1 "$OUT/trim-request" 2> /dev/null) && printf '%s\\t%s\\n' "$id" "$TRIM_RESULT" > "$OUT/trim-result"
         exec ${REAL_SLEEP} 0.01`,
     // systemctl poweroff --no-block, or systemctl --user show <options> <unit>.
     systemctl: `[ "$1" != poweroff ] || exit 0
@@ -343,6 +412,7 @@ const FAKES = {
         fi
         for prop in "\${props[@]}"; do
             case $unit:$prop in
+                gnome-test-shell.service:ControlGroup) v=$FAKE_CGROUP ;;
                 gnome-test-shell.service:MainPID) v=$(cat "$STATE/pid" 2> /dev/null || echo "$FAKE_SHELL_PID") ;;
                 gnome-air-raid-map.service:InvocationID) v=$(cat "$STATE/id" 2> /dev/null) ;;
                 gnome-air-raid-map.service:ActiveState) v=$(cat "$STATE/active" 2> /dev/null) ;;
@@ -351,25 +421,52 @@ const FAKES = {
             esac
             if [ $value = 1 ]; then printf '%s\\n' "$v"; else printf '%s=%s\\n' "$prop" "$v"; fi
         done`,
-    gdbus: `n=$(($(cat "$STATE/calls" 2> /dev/null || echo 0) + 1))
+    // The Eval of covered.js does not count.
+    gdbus: `if [[ $* == *BackgroundActor* ]]; then echo "(true, '$COVERED')"; exit; fi
+        n=$(($(cat "$STATE/calls" 2> /dev/null || echo 0) + 1))
         echo $n > "$STATE/calls"
         for c in $BUMP; do [ "$c" != $n ] || echo "bump-$n" > "$STATE/id"; done
         for c in $ACTIVATE; do [ "$c" != $n ] || echo activating > "$STATE/active"; done
         for c in $IDLE; do [ "$c" != $n ] || echo inactive > "$STATE/active"; done
         for c in $RESTART; do [ "$c" != $n ] || echo 0 > "$STATE/pid"; done
+        for c in $POLL; do [ "$c" != $n ] || echo $n > "$FEEDS"; done
         echo "(true, 'true')"`,
+    // GONE: the helper ends just before the sampler reads its memory. DRAW: at the first such
+    // read, the helper polls.
+    awk: `if [[ $* == *Pss_Shmem*/smaps_rollup ]]; then
+            file=\${!#}
+            if tr '\\0' ' ' < "\${file%/*}/cmdline" | grep -q renderer/main.js; then
+                echo read >> "$STATE/reads"
+                [ "$DRAW" != 1 ] || [ "$(wc -l < "$STATE/reads")" != 1 ] || touch -d '30 seconds ago' "$FEEDS"
+                if [ "$GONE" = 1 ]; then
+                    pid=\${file#/proc/}
+                    kill -KILL "\${pid%/*}"
+                    while [ -s "\${file%/*}/cmdline" ] && [ -n "$(tr -d '\\0' < "\${file%/*}/cmdline")" ]; do :; done
+                fi
+            fi
+        fi
+        exec ${GLib.find_program_in_path('awk')} "$@"`,
 };
 
 // Runs one GC probe of the sampler. updater: the updater service exists (the control
 // container has none). bump, activate, idle, restart: the calls of the fake gdbus that
 // change the services. failedRead: the first start read fails. trim: the
-// answer to the trim request. Returns the lines of gc.tsv (without the header), the number
-// of gdbus calls and the lines of sampler.log.
+// answer to the trim request. extension: the role is "extension"; feeds: its helper has
+// saved its feeds, and feedsText is the text; helperPolls: it polls when the sampler waits for
+// that; poll: the calls of the fake gdbus that save the feeds again; covered: the result of
+// covered.js; age, gone, draw: see the fake sleep and the fake awk; helpers: the
+// number of helper processes in the control group of the Shell service. journalFails: each
+// journalctl fails. Returns the lines of gc.tsv (without the header), the number of gdbus
+// calls, the lines of sampler.log, the rows of samples.tsv, helper.tsv (null: no file), and
+// the PIDs of the helpers.
 function probeWith({updater = true, bump = [], activate = [], idle = [], restart = [], failedRead = false,
-    trim = 'ok\tmalloc_trim returned 1'} = {}) {
+    trim = 'ok\tmalloc_trim returned 1', extension = false, feeds = true, feedsText = '{"error":""}',
+    helperPolls = true, poll = [], covered = 'true', age = false, gone = false, draw = false, helpers = 0,
+    journalFails = false} = {}) {
     const dir = GLib.dir_make_tmp('air-raid-sampler-XXXXXX');
     const shell = new Gio.Subprocess({argv: [REAL_SLEEP, '60'], flags: Gio.SubprocessFlags.NONE});
     shell.init(null);
+    const processes = [];
     try {
         GLib.mkdir_with_parents(`${dir}/state`, 0o700);
         GLib.mkdir_with_parents(`${dir}/out`, 0o700);
@@ -380,6 +477,19 @@ function probeWith({updater = true, bump = [], activate = [], idle = [], restart
         }
         for (const [name, body] of Object.entries(FAKES))
             write(`${dir}/bin/${name}`, `#!/bin/bash\n${body}\n`, 0o755);
+        if (journalFails) write(`${dir}/bin/journalctl`, '#!/bin/bash\nexit 1\n', 0o755);
+        const feedsPath = `${dir}/run/gnome-air-raid-map@p5ych0.github.io/feeds.json`;
+        GLib.mkdir_with_parents(GLib.path_get_dirname(feedsPath), 0o700);
+        if (feeds) GLib.file_set_contents(feedsPath, feedsText);
+        // The arguments of the real helper, without the poll. gnome-shell is in the group too.
+        const main = `${dir}/gnome-air-raid-map@p5ych0.github.io/renderer/main.js`;
+        write(main, 'read -r');
+        for (let i = 0; i < helpers; i++)
+            processes.push(Gio.Subprocess.new(['bash', main, 'uuid'], Gio.SubprocessFlags.STDIN_PIPE));
+        const helperPids = processes.map(process => process.get_identifier());
+        write(`${dir}/cgroup/shell/cgroup.procs`, `${[shell.get_identifier(), ...helperPids].join('\n')}\n`);
+        write(`${dir}/cgroup/shell/memory.current`, '1000\n');
+        write(`${dir}/cgroup/shell/cpu.stat`, 'usage_usec 5000\n');
         const launcher = new Gio.SubprocessLauncher({
             flags: Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE,
         });
@@ -387,7 +497,11 @@ function probeWith({updater = true, bump = [], activate = [], idle = [], restart
             PATH: `${dir}/bin:${GLib.getenv('PATH')}`, OUT: `${dir}/out`, STATE: `${dir}/state`,
             FAKE_SHELL_PID: shell.get_identifier(), BUMP: bump.join(' '), ACTIVATE: activate.join(' '),
             IDLE: idle.join(' '), RESTART: restart.join(' '), FAILED_READ: failedRead ? '1' : '', TRIM_RESULT: trim,
-            GNOME_TEST_SOAK_OUT: `${dir}/out`,
+            GNOME_TEST_SOAK_OUT: `${dir}/out`, FEEDS: feedsPath, POLL: poll.join(' '),
+            HELPER_POLLS: extension && feeds && helperPolls ? '1' : '', COVERED: covered, AGE: age ? '1' : '',
+            GONE: gone ? '1' : '', DRAW: draw ? '1' : '',
+            GNOME_TEST_SOAK_ROLE: extension ? 'extension' : 'updater', GNOME_TEST_SOAK_RUNTIME: `${dir}/run`,
+            GNOME_TEST_SOAK_CGROUPS: `${dir}/cgroup`, FAKE_CGROUP: helpers ? '/shell' : '',
             GNOME_TEST_SOAK_CURSOR_DIR: `${dir}/cursors`, GNOME_TEST_SOAK_POWEROFF: '0',
             // The probe starts 2 s after the sampler and may end after it: no margin.
             GNOME_TEST_SOAK_GC_INTERVAL: '2', GNOME_TEST_SOAK_PROBE_MARGIN: '0',
@@ -403,8 +517,14 @@ function probeWith({updater = true, bump = [], activate = [], idle = [], restart
             gc: lines(`${dir}/out/gc.tsv`).filter(line => !line.startsWith('#')).map(line => line.split('\t')),
             calls: Number(read(`${dir}/state/calls`) || 0),
             log: lines(`${dir}/out/sampler.log`),
+            reads: lines(`${dir}/state/reads`).length,
+            samples: lines(`${dir}/out/samples.tsv`).slice(1).map(line => line.split('\t')),
+            helper: GLib.file_test(`${dir}/out/helper.tsv`, GLib.FileTest.EXISTS)
+                ? lines(`${dir}/out/helper.tsv`).map(line => line.split('\t')) : null,
+            helperPids,
         };
     } finally {
+        for (const process of processes) process.force_exit();
         shell.force_exit();
         removeTree(dir);
     }
@@ -480,6 +600,99 @@ test('the control container, with no updater service, makes one try', () => {
     assertEqual(gc[0][3], 'true,true,true', 'collected');
     assertEqual(calls, 6, 'Evals');
     assertEqual(overlaps(log).length, 0, `sampler.log:\n${log.join('\n')}`);
+});
+
+// The extension has no service. Its helper saves feeds.json after each poll, and draws then.
+test('extension: a poll of the helper during the probe discards the sample', () => {
+    const {output, gc, calls, log} = probeWith({updater: false, extension: true, poll: [3]});
+    assertEqual(gc.length, 1, `lines of gc.tsv; output:\n${output}`);
+    assertEqual(gc[0].slice(3, 6).join(' '), 'true,true,true 3 ok', 'collected, passes, trim');
+    assertEqual(calls, 12, 'Evals: two tries');
+    assertEqual(overlaps(log).length, 1, `sampler.log:\n${log.join('\n')}`);
+});
+
+test('extension: a probe without a poll in it makes one try', () => {
+    const {gc, calls} = probeWith({updater: false, extension: true});
+    assertEqual(gc.length, 1, 'lines of gc.tsv');
+    assertEqual(gc[0][3], 'true,true,true', 'collected');
+    assertEqual(calls, 6, 'Evals');
+});
+
+test('extension: a helper that lives but does not poll any more gives a bad probe', () => {
+    const {gc, calls, log} = probeWith({updater: false, extension: true, helpers: 1, helperPolls: false});
+    assertEqual(gc[0]?.[3], 'no poll', 'collected');
+    assertEqual(calls, 18, 'Evals: three tries');
+    assertEqual(log.filter(line => / no poll before it; the sample is discarded$/.test(line)).length, 3, log.join('\n'));
+});
+
+test('extension: gc.tsv shows if every wallpaper actor has a map, for this role only', () => {
+    for (const covered of ['true', 'false'])
+        assertEqual(probeWith({updater: false, extension: true, covered}).gc[0].slice(24).join(), covered);
+    assertEqual(probeWith().gc[0].length, 24, 'columns of the updater');
+});
+
+test('extension: without the saved feeds, the sampler cannot see a poll, so the probe fails', () => {
+    const {gc, calls} = probeWith({updater: false, extension: true, feeds: false});
+    assertEqual(gc[0]?.[3], 'no poll', 'collected');
+    assertEqual(calls, 18, 'Evals: three tries');
+});
+
+test('extension: helper.tsv has one row for each helper process in the Shell service', () => {
+    const {helper, helperPids, output} = probeWith({updater: false, extension: true, helpers: 2});
+    assertEqual(helper[0].join(' '), '# epoch elapsed_s helper_pid helper_pss_kb helper_cpu_s helper_pss_anon_kb ' +
+        'helper_pss_shmem_kb poll_age_s feed_error runtime_kb',
+        `output:\n${output}`);
+    assertEqual(helper.slice(1).map(row => row[2]).sort().join(' '), helperPids.sort().join(' '), 'PIDs');
+    for (const [epoch, elapsed, , pss, cpu, anon, shmem, , , runtime] of helper.slice(1)) {
+        assertTrue(Number(epoch) > 1e9 && /^\d$/.test(elapsed), `time: ${epoch} ${elapsed}`);
+        assertTrue(Number(anon) > 0 && Number(pss) > Number(anon), `PSS: ${pss}, anonymous part: ${anon}`);
+        assertTrue(/^\d+$/.test(shmem), `shmem part: ${shmem}`);
+        assertTrue(Number(runtime) > 0, `runtime folder: ${runtime}`);
+        assertTrue(/^\d+\.\d\d$/.test(cpu), `CPU time: ${cpu}`);
+    }
+});
+
+test('extension: without a helper, the row has the PID 0 and no values', () => {
+    const {helper} = probeWith({updater: false, extension: true});
+    assertEqual(helper.length, 2, 'lines of helper.tsv');
+    assertEqual(helper[1].slice(2, 7).join(','), '0,,,,', 'PID, PSS, CPU time, anonymous PSS, shmem PSS');
+});
+
+test('extension: a helper that ends during the read gives no row with blank values', () => {
+    const {helper, reads} = probeWith({updater: false, extension: true, helpers: 1, gone: true});
+    assertEqual(reads, 1, 'reads of the memory of the helper');
+    assertEqual(helper.length, 2, 'lines of helper.tsv');
+    assertEqual(helper[1].slice(2, 7).join(','), '0,,,,', 'PID and values');
+});
+
+test('extension: helper.tsv shows an error in a feed', () => {
+    const error = feedsText => probeWith({updater: false, extension: true, helperPolls: false, feedsText}).helper[1][8];
+    assertEqual(error('{"alerts":{"error":""},"threats":{"error":""}}'), '0');
+    assertEqual(error('{"alerts":{"error":""},"threats":{"error":"HTTP 502"}}'), '1');
+    assertEqual(probeWith({updater: false, extension: true, feeds: false}).helper[1].slice(7, 9).join(), ',', 'no file');
+});
+
+test('extension: the sampler does not sample the helper just after a poll, when it draws', () => {
+    // The feeds are new at the start, and 60 s old after 3 fake seconds.
+    const options = {updater: false, extension: true, helpers: 1, helperPolls: false};
+    const old = Number(probeWith({...options, age: true}).helper[1][7]);
+    assertTrue(old >= 60 && old < 70, `poll_age_s: ${old}`);
+    // The feeds stay new: a row comes after 10 fake seconds.
+    assertEqual(probeWith(options).helper.length, 2, 'lines of helper.tsv');
+    // A poll during the read: the sampler reads again.
+    const {helper, reads} = probeWith({...options, age: true, draw: true});
+    assertEqual(reads, 2, 'reads of the memory of the helper');
+    assertEqual(helper.length, 2, 'lines of helper.tsv');
+    assertTrue(Number(helper[1][7]) < 60, `poll_age_s: ${helper[1][7]}`);
+});
+
+test('the other roles have no helper.tsv', () => {
+    assertEqual(probeWith({helpers: 1}).helper, null);
+});
+
+test('a journal read that fails gives no line count', () => {
+    assertEqual(probeWith({journalFails: true}).samples[0][12], '');
+    assertEqual(probeWith().samples[0][12], '0');
 });
 
 await run();
