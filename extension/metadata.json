@@ -1,0 +1,7 @@
+{
+    "uuid": "gnome-air-raid-map@p5ych0.github.io",
+    "name": "Air Raid Map",
+    "description": "Shows the live map of air-raid alerts in Ukraine on the desktop background. It does not change your wallpaper settings. The data comes from neptun.in.ua, which is not an official alert system. Follow official air-raid alerts.",
+    "url": "https://github.com/p5ych0/gnome-air-raid-map",
+    "shell-version": ["46", "47", "48", "49", "50", "51"]
+}
