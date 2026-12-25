@@ -126,26 +126,29 @@ export class Loop {
 
     // Sends each picture after the shown of the one before. Sends nothing if nothing changed.
     // The view has the time of the draw, not of the poll: the computer can suspend during a
-    // poll, and the answer is then old.
+    // poll, and the answer is then old. The data can also become old during a wait for shown,
+    // so this ends only when the pictures agree with a new view.
     async _draw(cancelled) {
         const {geometry, version} = this._boundaries ?? {geometry: null, version: null};
-        const view = buildView(this._alerts, this._threats, geometry, this._now(), 'updated');
-        const key = renderKey(view, this._plan, version, VERSION);
-        if (key === this._key) return;
-        this._key = key;
-        for (const entry of this._plan) {
-            const message = this._frames.write(entry, geometry, view);
-            this._idle = new Promise(resolve => {
-                this._endWait = resolve;
-            });
-            this._send(message);
-            await this._idle;
-            if (cancelled()) return;
+        for (;;) {
+            const view = buildView(this._alerts, this._threats, geometry, this._now(), 'updated');
+            const key = renderKey(view, this._plan, version, VERSION);
+            if (key === this._key) return;
+            this._key = key;
+            for (const entry of this._plan) {
+                const message = this._frames.write(entry, geometry, view);
+                this._idle = new Promise(resolve => {
+                    this._endWait = resolve;
+                });
+                this._send(message);
+                await this._idle;
+                if (cancelled()) return;
+            }
         }
     }
 
-    // Boundaries stay in memory. The next load comes one hour after the last load that the
-    // server confirmed, and then at each poll until the server confirms one.
+    // Boundaries stay in memory. The next load comes one hour after the last load with
+    // an answer of the server, and then at each poll until the server answers.
     async _loadBoundaries(cancelled, now) {
         // The clock can go back.
         if (Math.abs(now - this._loadedAt) < BOUNDARIES_MAX_AGE_MS) return this._boundaries;
@@ -153,7 +156,7 @@ export class Loop {
             const loaded = await this._loadGeometry(now);
             if (!cancelled()) {
                 this._boundaries = {...loaded, warnings: []};
-                if (loaded.confirmed) this._loadedAt = now;
+                if (loaded.checked) this._loadedAt = now;
             }
             return loaded;
         } catch (e) {

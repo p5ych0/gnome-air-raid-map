@@ -55,7 +55,7 @@ async function withLoop(fn) {
         gates: [], loadGates: [],
         autoShown: true,
         // Error messages, or '' for no error.
-        loadError: '', confirmed: true, saveError: '', writeError: '',
+        loadError: '', checked: true, saveError: '', writeError: '',
         events: [], views: [], maps: [], plans: [], saved: [], printed: [], timers: [], loads: 0,
         take: () => h.events.splice(0),
     };
@@ -81,10 +81,10 @@ async function withLoop(fn) {
         },
         loadGeometry: async () => {
             ++h.loads;
-            const {version, confirmed, loadError} = h;
+            const {version, checked, loadError} = h;
             await h.loadGates.shift()?.promise;
             failWith(loadError);
-            return {geometry, version, confirmed, warnings: []};
+            return {geometry, version, checked, warnings: []};
         },
         readDisplay: () => {
             h.events.push('layout');
@@ -172,6 +172,22 @@ test('an answer that comes 90 s after the start of its poll has stale marks', ()
     const [view] = h.views;
     assertDeepEqual([view.alertsStale, view.threatsStale], [true, true]);
     assertEqual(h.saved[0].alerts.lastSuccess, NOW, 'the time of the data');
+}));
+
+// The computer can suspend while the Shell shows a picture.
+test('a shown that comes 90 s late gives a new picture with stale marks before {}', () => withLoop(async h => {
+    h.autoShown = false;
+    const started = h.loop.start({...goodFeeds(), boundaries: null});
+    await settle();
+    assertDeepEqual(h.take(), ['layout', 'poll', ...PICTURE]);
+    h.now += 90000;
+    h.loop.shown();
+    await settle();
+    assertDeepEqual(h.take(), PICTURE, 'the picture again');
+    assertDeepEqual(h.views.map(view => view.alertsStale), [false, true]);
+    h.loop.shown();
+    await started;
+    assertDeepEqual(h.take(), ['{}']);
 }));
 
 test('start with saved boundaries and no feeds draws the map', () => withLoop(async h => {
@@ -397,18 +413,18 @@ test('a failed check keeps the boundaries in memory and comes again at the next 
 
 // loadGeometry gives the cached boundaries when the network fails.
 test('boundaries that the server did not confirm are used and load again at the next poll', () => withLoop(async h => {
-    h.confirmed = false;
+    h.checked = false;
     await h.loop.start({...goodFeeds(), boundaries: null});
     assertTrue(h.maps[0] === geometry, 'the picture has no map');
     h.now += 30000;
     await h.loop.tick();
     assertEqual(h.loads, 2, 'one load for each poll');
-    h.confirmed = true;
+    h.checked = true;
     h.now += 30000;
     await h.loop.tick();
     h.now += 30000;
     await h.loop.tick();
-    assertEqual(h.loads, 3, 'loads after a confirmed load');
+    assertEqual(h.loads, 3, 'loads after an answer');
 }));
 
 test('the same warning in two polls is printed once', () => withLoop(async h => {
