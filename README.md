@@ -2,9 +2,18 @@
 
 This program shows the air-raid alerts across Ukraine as your GNOME desktop
 wallpaper. It draws the map from live NEPTUN data with GJS and Cairo, and it
-uses no browser. A systemd user timer starts the updater every 30 seconds.
-Each run draws a new picture only when the content changes, sets the
-wallpaper, and exits. Nothing stays in memory between runs.
+uses no browser. There are two ways to use it. Both show the same map:
+
+- **The live extension** for GNOME Shell 46 to 51. It shows the map on the
+  desktop background, and it does not change your wallpaper settings. A small
+  helper process gets the data every 30 seconds and draws the map.
+- **The wallpaper updater** for GNOME 46 or newer. A systemd user timer starts
+  it every 30 seconds. Each run draws a new picture only when the content
+  changes, sets the wallpaper, and exits. Nothing stays in memory between
+  runs.
+
+Use the extension or the updater, not both. If both run, the map of the
+extension covers the map of the updater, and both ask NEPTUN for data.
 
 **Original idea:** [FullyRealist/LivelyAirRaidAlert](https://github.com/FullyRealist/LivelyAirRaidAlert)
 shows a live alert map on Windows through Lively Wallpaper. Credit for the
@@ -19,19 +28,25 @@ GNOME Shell 50 on Fedora 44, one 1920×1080 monitor, live NEPTUN data
 
 ## Requirements
 
-- GNOME 46 or newer, on Linux. We test on Fedora 44 (GNOME 50) and
-  Ubuntu 24.04 (GNOME 46). Other distributions with GNOME 46 or newer, for
-  example Ubuntu 26.04 LTS and Debian 13, should also work, but we do not
-  test them.
-- A systemd user session.
+- For the extension: GNOME Shell 46, 47, 48, 49, 50, or 51. We test each of
+  these versions in a container, with a Wayland session. We do not test X11
+  sessions.
+- For the updater: GNOME 46 or newer, on Linux, and a systemd user session. We
+  test on Fedora 44 (GNOME 50) and Ubuntu 24.04 (GNOME 46). Other
+  distributions with GNOME 46 or newer, for example Ubuntu 26.04 LTS and
+  Debian 13, should also work, but we do not test them.
 - Internet access to `neptun.in.ua` over HTTPS, and the system CA
   certificates (package `ca-certificates`).
 
 The program needs no root access, no browser, no Node.js, and no API key.
 
-The installer checks for the items in this table. A standard GNOME desktop
-has all of them. If one is missing, the installer prints the package name
-and stops.
+The extension needs the command `gjs`. On Fedora, GNOME Shell installs it. On
+Debian and Ubuntu, install it with `sudo apt install gjs`. Without it, the
+extension shows only the failure banner, after 90 seconds.
+
+The installer of the updater checks for the items in this table. A standard
+GNOME desktop has all of them. If one is missing, the installer prints the
+package name and stops.
 
 | Item | Fedora package | Debian and Ubuntu package |
 |---|---|---|
@@ -57,6 +72,47 @@ sudo apt install gjs libglib2.0-bin gir1.2-soup-3.0 gir1.2-pango-1.0 gir1.2-free
 
 ## Install
 
+### Live extension
+
+If the updater is installed, [uninstall it](#uninstall-the-updater) first.
+
+1. Download the package of the latest release and install it. Do not use
+   `sudo`. If your computer does not have `curl`, download
+   `gnome-air-raid-map.shell-extension.zip` with your browser from the
+   [latest release](https://github.com/p5ych0/gnome-air-raid-map/releases/latest).
+
+   ```sh
+   curl -fLO https://github.com/p5ych0/gnome-air-raid-map/releases/latest/download/gnome-air-raid-map.shell-extension.zip
+   gnome-extensions install --force gnome-air-raid-map.shell-extension.zip
+   ```
+
+2. Log out and log in again. GNOME Shell finds a new extension only at the
+   login.
+3. Turn the extension on:
+
+   ```sh
+   gnome-extensions enable gnome-air-raid-map@p5ych0.github.io
+   ```
+
+The map shows within a few seconds. To turn it off, use
+`gnome-extensions disable` with the same name, or the app "Extensions" if it
+is installed. Your own wallpaper then shows again.
+
+To update the extension, do steps 1 and 2 again. To see its messages:
+
+```sh
+journalctl --user -b | grep gnome-air-raid-map
+```
+
+To remove the extension and its copy of the boundary files:
+
+```sh
+gnome-extensions uninstall gnome-air-raid-map@p5ych0.github.io
+rm -r ~/.cache/gnome-air-raid-map@p5ych0.github.io
+```
+
+### Wallpaper updater
+
 Run the installer as your normal user. Do not use `sudo`.
 
 ```sh
@@ -78,7 +134,7 @@ systemctl --user list-timers gnome-air-raid-map.timer
 journalctl --user -u gnome-air-raid-map.service -n 20
 ```
 
-### Update
+### Update the updater
 
 ```sh
 cd gnome-air-raid-map
@@ -89,7 +145,7 @@ git pull
 The installer replaces the program. It keeps the wallpaper settings that it
 saved at the first install.
 
-### Uninstall
+### Uninstall the updater
 
 ```sh
 ./install.sh --uninstall
@@ -103,6 +159,17 @@ before the first install. Then it deletes all files of the program.
 The program writes only in your home folder, in your user session, and in
 your own GNOME settings. It does not change system files, the lock-screen
 picture, or the settings of other users.
+
+**The extension** does not change your wallpaper settings. It uses these
+folders:
+
+| Location | Content |
+|---|---|
+| `~/.local/share/gnome-shell/extensions/gnome-air-raid-map@p5ych0.github.io/` | The program |
+| `~/.cache/gnome-air-raid-map@p5ych0.github.io/` | The NEPTUN boundary files |
+| `$XDG_RUNTIME_DIR/gnome-air-raid-map@p5ych0.github.io/` | The pictures and the last data. This folder is in RAM, and the system deletes it at logout. |
+
+**The updater** uses these folders:
 
 | Location | Written by | Content |
 |---|---|---|
@@ -144,9 +211,9 @@ to the banner. It also sets `picture-options` to `centered` and
   A group shows only a small count, such as **×2** or **×3**. Advisory icons
   are blue.
 - An icon turns to its direction only when NEPTUN gives a direction without
-  its presumed-course flag. The updater does not predict movement between
-  runs.
-- A report outside the map area does not show. The updater never moves it to
+  its presumed-course flag. The program does not predict movement between
+  pictures.
+- A report outside the map area does not show. The program never moves it to
   the edge of the map.
 - Reports with a region but no position show in a list at the left, never on
   the map. A long list ends with an overflow count. Advisory reports in the
@@ -166,6 +233,11 @@ after a failed request.
 
 - Data is stale after a failed request or an invalid response. It is also
   stale 90 seconds after the last valid response.
+- An alert for a region that is not in the NEPTUN boundary files makes the
+  whole response invalid. The map then shows the last valid alerts with the
+  stale marks, and the log names the region. The program knows the old names
+  of the four raions that Parliament renamed in September 2024, because the
+  boundary files still use them.
 - An invalid response never replaces the last valid data.
 - Stale alerts: the alert colors show at 40 % opacity. The status line shows
   **ДАНІ ЗАСТАРІЛИ**. The center of the map shows
@@ -198,7 +270,21 @@ three lines:
 
 The banner shows no time. The next good run puts the live map back.
 
+The extension shows the same banner when its helper stops, hangs, cannot
+start, or cannot write its files. The banner covers the map on every monitor
+90 seconds after the last time that all pictures were current. The extension
+starts the helper again by itself. The banner goes away when all pictures are
+current again.
+
 ## Multiple monitors
+
+The extension draws one picture for each monitor, in the size and scale of
+that monitor, up to the size cap (see "Limits"). After a change of the
+monitors, it draws new pictures at once. We tested the layouts of the table
+below on GNOME 46 to 51. The exception is layout 5 without "Fractional
+Scaling": GNOME 51 does not have that mode.
+
+The rest of this section is about the updater:
 
 - The updater sets one picture for all monitors, with `picture-options` set
   to `spanned`.
@@ -242,38 +328,78 @@ plain background at each side of the banner. The text stays fully visible.
 
 ## Limits
 
-- **A picture, not a live map.** You cannot zoom, pan, or click the map. The
-  text `neptun.in.ua` on the picture is not a link. The picture has no
-  animation and no sound.
-- **Delay.** The timer starts a run 30 seconds after the start of the last
-  run. A change in the NEPTUN data shows on the wallpaper within 30 seconds
-  plus the time of one run. A run usually takes less than 1 second. On a slow
-  network, the requests can add up to 15 seconds (the time limit of a
-  request).
+- **A picture, not an interactive map.** You cannot zoom, pan, or click the
+  map. The text `neptun.in.ua` on the picture is not a link. The picture has
+  no animation and no sound.
+- **Lock screen.** The lock screen shows your own wallpaper. The extension is
+  off while the screen is locked, and it starts again after the unlock. The
+  last map then shows at once with the stale marks, until NEPTUN answers.
+- **Extension after a suspend.** The extension draws a new map after a resume.
+  If its helper hangs at the suspend, an old map can stay for up to
+  90 seconds.
+- **Extension and text size of the banner.** GNOME 46 to 50 can use one text
+  scale for all monitors. Then the text of the failure banner can have half
+  its size on a second monitor with scale 2. The banner still covers that
+  monitor. We did not test this case.
+- **Extension and real hardware.** The tests of the extension run in
+  containers, without a real GPU and without a real suspend.
+- **Delay.** The program asks NEPTUN for data every 30 seconds. A change in
+  the data shows on the desktop within 30 seconds plus the time to get the
+  data and to draw. That usually takes less than 1 second. On a slow network,
+  the requests can add up to 15 seconds (the time limit of a request).
 - **Picture changes.** The status time changes each minute, so the picture
-  changes at least once a minute. GNOME fades to each new picture in
-  1 second.
-- **Size cap.** The picture has 16,600,000 pixels or fewer (the area of two 4K
-  monitors). For a larger layout, the updater scales the whole picture down,
-  and GNOME scales it up again. The aspect ratio does not change. Very large
-  setups (5K, 8K, or three or more 4K monitors) lose some sharpness.
-- **Trust store.** The updater checks the NEPTUN certificate against the
+  changes at least once a minute. With the updater, GNOME fades to each new
+  picture in 1 second. The extension changes the picture without a fade.
+- **Size cap.** A picture has 16,600,000 pixels or fewer (the area of two 4K
+  monitors). The program scales a larger picture down, and GNOME scales it up
+  again. The aspect ratio does not change. The updater draws one picture for
+  all monitors, so three or more 4K monitors lose some sharpness. The
+  extension draws one picture for each monitor, so only a monitor larger than
+  the cap (6K or 8K) loses some.
+- **Trust store.** The program checks the NEPTUN certificate against the
   system CA file `/etc/ssl/certs/ca-certificates.crt`. On Debian and Ubuntu,
   that is the default trust store. On Fedora, it replaces the p11-kit trust
   store, to use less CPU time. On Fedora, `update-ca-trust` writes that file.
   On Debian and Ubuntu, `update-ca-certificates` writes it. Run that tool
   after you change the system trust. If the file is missing or empty, the
-  updater uses the default trust store.
+  program uses the default trust store.
 - **Language.** The text on the picture is in Ukrainian only.
-- **Memory of GNOME Shell.** GNOME Shell keeps some freed memory after
-  picture changes. The amount stops at a ceiling. See "Resource use".
-- **Freeze risk.** A rare GJS deadlock can freeze GNOME Shell when another
-  program changes a setting at the same moment. See issue
-  [#10](https://github.com/p5ych0/gnome-air-raid-map/issues/10).
+- **Memory of GNOME Shell with the updater.** GNOME Shell keeps some freed
+  memory after picture changes. The amount stops at a ceiling. See "Resource
+  use".
+- **Freeze risk of the updater.** A rare GJS deadlock can freeze GNOME Shell
+  when another program changes a setting at the same moment. See issue
+  [#10](https://github.com/p5ych0/gnome-air-raid-map/issues/10). It can occur
+  when GNOME loads a new wallpaper. A new picture of the extension does not
+  load a wallpaper.
 
 ### Resource use
 
-We measured these values on Fedora 44:
+We measured the extension for 24 hours on Fedora 44 at 1920×1080, against
+NEPTUN, next to a session without the extension:
+
+- **CPU:** the extension and its helper use 0.5 % of one core.
+- **Memory of the helper:** 41 to 53 MB.
+- **Memory of GNOME Shell:** about 12 MB more than without the extension, in
+  the first hour and in the last hour.
+- **Files in RAM:** 6 MB.
+
+The details are in
+[docs/decisions/2026-12-27-extension-soak.md](docs/decisions/2026-12-27-extension-soak.md).
+
+GNOME Shell must not stop for long when it shows a new picture. We measured
+100 updates for each size, on GNOME 46 to 51, with software rendering, on a
+computer with a load of 6 to 12 on 16 processors:
+
+| Size | 95 of 100 updates | Longest update |
+|---|---|---|
+| 1920×1080 | 8 ms or less | 10 ms |
+| 3840×2160 | 37 ms or less | 68 ms |
+
+The first two updates after the start do not count, and they can take longer.
+With a much higher load, the times are longer too.
+
+We measured these values of the updater on Fedora 44:
 
 - One run at 1920×1080 uses a median of 0.21 s of CPU time (max 0.31 s in
   1,000 runs) and 71 to 75 MB of peak memory.
@@ -322,7 +448,8 @@ We measured these values on Fedora 44:
 
 ## Development
 
-The program needs no build step. It uses GJS with ES modules, libsoup 3,
+The updater needs no build step, and `tools/build-extension.sh` packs the
+extension into a zip file. The program uses GJS with ES modules, libsoup 3,
 Cairo, Pango, and Gio. It has no npm packages, no Python, and no compiled
 code.
 
@@ -336,7 +463,7 @@ tests/run.sh
 ```
 
 The unit tests also need GTK 4 (`gtk4` on Fedora, `gir1.2-gtk-4.0` on Ubuntu),
-because the helper of the planned extension uses it.
+because the helper of the extension uses it.
 
 The GNOME tests use a headless GNOME Shell in a disposable Podman container.
 They do not change your computer. There is one image for each GNOME version:
@@ -365,7 +492,10 @@ The output goes to `tests/gnome/out/<image>-<scenario>/`.
 | `run` | Runs the updater 3 times against NEPTUN, 30 seconds apart, and takes a screenshot after each run. |
 | `reload` | Writes 100 pictures with each reload method and checks that GNOME shows each one. |
 | `layouts` | Checks the monitor layouts of the table in "Multiple monitors". |
-| `extension` | Builds and installs the package of the live extension (in development), and checks the map on the desktop. Needs `zip` on your computer. |
+| `extension` | Builds and installs the package of the extension, and checks the map on the desktop. This scenario and the next three need `zip` on your computer. |
+| `extension-overview` | Checks the map in the overview, monitor changes, and the signals of a resume. |
+| `extension-failures` | Causes failures of the helper, and checks the failure banner. |
+| `extension-timing` | Measures the time of 100 updates for each of two sizes. Run it alone, on a computer that is not busy. |
 | `install` | Installs the program, shows the failure banner, and uninstalls the program. |
 
 `tests/gnome/run-systemd.sh <image> systemd` tests the real units and
@@ -403,13 +533,16 @@ tests/leak/soak.sh 86400
 gjs -m tests/leak/summarize.js --soak --expect 86400 tests/gnome/out/soak-latest
 ```
 
+For the extension, start `tests/leak/soak.sh 86400 extension control`.
+
 ### Other tools
 
 - `gjs -m tests/render-fixtures.js <folder>` draws the visual fixtures with
   synthetic data, at four sizes.
 - `tests/check-labels.sh` downloads the NEPTUN boundaries and checks the
   oblast labels against them. It needs the network.
-- These environment variables change a run for tests:
+- These environment variables change a run for tests. The last two are only
+  for the updater:
   - `AIR_RAID_MAP_API_BASE`: another server instead of `https://neptun.in.ua`.
   - `AIR_RAID_MAP_DISPLAY`: a fixed layout, for example `1920x1080@1`.
   - `AIR_RAID_MAP_LABEL_MODE`: `updated` (the default) or `unchanged`.
@@ -417,23 +550,22 @@ gjs -m tests/leak/summarize.js --soak --expect 86400 tests/gnome/out/soak-latest
 - The design is in
   [docs/superpowers/specs/](docs/superpowers/specs/2026-10-23-gnome-air-raid-map-design.md).
   The test results that decided the design are in [docs/decisions/](docs/decisions/).
-
-### Live GNOME Shell extension: in development
-
-A live GNOME Shell extension is in development in this repository. It will
-draw the map directly on the desktop background, inside GNOME Shell. It is
-not ready yet. Until it is ready, use the wallpaper updater.
+- The design of the extension is in
+  [docs/superpowers/specs/](docs/superpowers/specs/2026-12-24-shell-extension-design.md).
 
 ## Data and terms
 
 - The data comes from [NEPTUN](https://neptun.in.ua/): the alerts, the
   threats, and the oblast and raion boundaries.
-- The updater sends only GET requests, and it runs at most once every
-  30 seconds. Each run requests `/api/v1/alerts` and `/api/v1/threats`.
-- The updater keeps the boundary files in `~/.cache/gnome-air-raid-map/`.
+- The program sends only GET requests. The updater and the helper of the
+  extension request `/api/v1/alerts` and `/api/v1/threats` every 30 seconds.
+  The extension also asks for them when it starts, after a resume, after a
+  change of the monitors, and after the graphics card loses its memory. It
+  waits at least 5 seconds between two of these requests.
+- The program keeps the boundary files in its folder in `~/.cache/`.
   Normally it checks them once an hour, with a conditional request. After an
-  error, or when it cannot save its cache, it can check them at every run,
-  every 30 seconds.
+  error, it can check them again every 30 seconds. The updater also does this
+  when it cannot save its cache.
 - This repository does not contain NEPTUN's GeoJSON files. The boundary
   data belongs to its owners (OpenStreetMap and others).
 - Each map shows the attribution **Дані: neptun.in.ua**.
@@ -449,7 +581,8 @@ provider controls the availability and the accuracy of the data.
 
 - KDE Plasma 6: [plasma-air-raid-map](https://github.com/p5ych0/plasma-air-raid-map),
   a native wallpaper plugin.
-- GNOME: this project, a wallpaper updater with a systemd user timer.
+- GNOME: this project, a live GNOME Shell extension and a wallpaper updater
+  with a systemd user timer.
 - Hyprland, Sway, and niri: [wayland-air-raid-map](https://github.com/p5ych0/wayland-air-raid-map),
   a wallpaper updater with a systemd user timer and awww (or hyprpaper on Hyprland).
 
@@ -461,7 +594,7 @@ provider controls the availability and the accuracy of the data.
   The GNOME version, [p5ych0/gnome-air-raid-map](https://github.com/p5ych0/gnome-air-raid-map),
   ports them. The Hyprland, Sway, and niri version,
   [p5ych0/wayland-air-raid-map](https://github.com/p5ych0/wayland-air-raid-map),
-  copies the map code of the GNOME version 0.1.2.
+  copies the map code of the GNOME version 0.2.0.
 - Alert, threat, and map-boundary data: [NEPTUN](https://neptun.in.ua/),
   under its provider terms.
 - This project: MIT license. See [LICENSE](LICENSE).
