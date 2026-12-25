@@ -301,6 +301,24 @@ check 'an error of the first banner: no old map, and the other banners come' equ
     layer.setBanner(true);
     result;
 }')" '[true,"test error",1,true,true,true]'
+check 'an error when the banner joins the map: the banner is destroyed' equal "$(shell_eval '{
+    const layer = test.extension()._layer, [map] = test.maps();
+    let made = 0, destroyed = 0;
+    layer.setBanner(false);
+    map.add_child = banner => {
+        made++;
+        banner.connect("destroy", () => destroyed++);
+        throw new Error("test error");
+    };
+    for (let i = 0; i < 2; i++) {
+        try {
+            layer.setBanner(true);
+        } catch (e) {}
+    }
+    delete map.add_child;
+    layer.setBanner(true);
+    [made, destroyed, test.isWarned()];
+}')" '[2,2,true]'
 # No old map without its banner. Only addBanner calls add_child of an St.Widget here.
 check 'an error of the banner: no map on a new wallpaper actor' equal "$(shell_eval '{
     const {St} = imports.gi, before = test.maps().length;

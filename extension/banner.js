@@ -33,7 +33,13 @@ export function addBanner(actor, monitor) {
         // A new map actor has no size.
         if (Number.isFinite(width)) banner.set_scale(width / monitor.width, height / monitor.height);
     };
-    actor.connectObject('notify::allocation', update, banner);
-    update();
-    actor.add_child(banner);
+    try {
+        actor.connectObject('notify::allocation', update, banner);
+        update();
+        actor.add_child(banner);
+    } catch (e) {
+        // This removes the signal handler too. The extension tries again with a new banner.
+        banner.destroy();
+        throw e;
+    }
 }

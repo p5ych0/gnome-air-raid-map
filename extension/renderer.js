@@ -244,7 +244,7 @@ export class Renderer {
         });
     }
 
-    // Reads the next line only when this one is done, and after "shown" for a picture.
+    // Reads the line after a picture only after "shown".
     _receive(helper, line) {
         const message = parseMessage(line, this._runtimeDir);
         if (!message) {
@@ -254,8 +254,9 @@ export class Renderer {
         if (!message.path) {
             this._rules.current(this._clock());
             this._isSilent = false;
+            // Before onCurrent: an error in it must not end the reads. The next {} calls it again.
+            this._read(helper);
             this._onCurrent();
-            if (this._helper === helper) this._read(helper);
             return;
         }
         this._rules.message(this._clock());

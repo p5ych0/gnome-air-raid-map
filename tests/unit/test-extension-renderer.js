@@ -320,6 +320,25 @@ test('an error in onSilent does not stop the restart, and onSilent runs again un
         if (t.count('onSilent') < 3) throw new Error('test');
     }}));
 
+test('an error in onCurrent does not end the reads', () =>
+    withRenderer('write("{}\\n"); write(picture); receive(); write("{}\\n"); receiveAll();', async t => {
+        await until(() => t.count('onCurrent') === 2, 'the second {}');
+        assertDeepEqual(t.events, ['onCurrent', 'onFrame', 'onCurrent']);
+        assertDeepEqual(t.received(), ['shown']);
+        assertEqual(t.pids().length, 1);
+    }, {onCurrent: t => {
+        if (t.count('onCurrent') === 1) throw new Error('test');
+    }}));
+
+test('stop() works in onCurrent', () =>
+    withRenderer('write("{}\\n"); receiveAll();', async t => {
+        await until(() => t.count('onCurrent') === 1, 'onCurrent');
+        await until(() => !t.pids().some(isRunning), 'the end of the helper');
+        assertDeepEqual(t.events, ['onCurrent']);
+        assertDeepEqual(t.warnings, []);
+        assertEqual(t.activeTimers(), 0);
+    }, {onCurrent: t => t.renderer.stop()}));
+
 test('stop() after a lost check timer leaves no timer', () =>
     withRenderer('receiveAll();', t => {
         loseCheckTimer(t);
