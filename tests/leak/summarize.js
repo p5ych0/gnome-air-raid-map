@@ -11,9 +11,9 @@
 //   is below the limit. The file checks of run-many.sh are its "# files:" line.
 //
 // gjs -m tests/leak/summarize.js --soak [--expect <seconds>] <soak-dir>
-//   Reads the output folder of tests/leak/soak.sh: control/ and one or two updater
-//   roles (updater/, updater-unchanged/), each with samples.tsv, gc.tsv, runs.tsv,
-//   journal.txt and soak-info.txt. Each updater role is checked against the control.
+//   Reads the output folder of tests/leak/soak.sh: control/ and one or more of the roles
+//   updater/, updater-unchanged/ and extension/, each with samples.tsv, gc.tsv, runs.tsv,
+//   journal.txt and soak-info.txt. Each role is checked against the control.
 //   Data (any role): no "aborted" file; no gap between samples above 150 s; with
 //   --expect, the samples cover the expected seconds (90 s slack); every GC probe has
 //   3 proven GC passes, a malloc_trim(0) that ran, and a sample after it. A failed probe
@@ -43,6 +43,16 @@
 //   they also count the free memory that glibc keeps in gnome-shell after picture
 //   changes (docs/decisions/2026-10-25-shell-memory.md). The CPU of the gnome-shell
 //   process alone is printed too.
+//   Extension (2026-12-24-shell-extension-design.md, section 7): the checks of the data and
+//   of gnome-shell above; its helper process is in the Shell service, so the CPU check
+//   counts it. Also helper.tsv, gc.tsv and shell-journal.txt: the values of the helper are
+//   known all over the soak (no gap above 150 s); the last poll is at most 90 s old in each
+//   sample; the largest value in the second half is at most 8,100 KB more than in the first
+//   half, for the anonymous + shmem PSS and for the runtime folder; each GC probe found a map
+//   on every wallpaper actor; the journal is complete. REVIEW lines: a restart of the helper,
+//   samples without a helper, with more than one, or with an error in a feed, each different journal message of
+//   the extension or its helper, each different message of the Shell during the soak that the
+//   control does not have or has much less, and data that did not come from NEPTUN.
 //
 // Exit status: 0 if every check passes, 1 if a check fails, 2 for a usage error.
 import GLib from 'gi://GLib';
@@ -154,17 +164,33 @@ const PROBE_TRIES = 3;          // tries of a probe (the sampler repeats a probe
 const UNIT_KB = 8100;           // one 1920x1080 RGBA picture buffer
 const LIVE_LIMIT_UNITS = 2;     // the added rise of the live memory
 
+// The extension (2026-12-24-shell-extension-design.md, section 7).
+const MAX_POLL_AGE_S = 90;      // the helper polls every 30 s
+const HELPER_LIMIT_KB = 8100;   // the rise of the largest anonymous PSS of the helper
+
 // Why a GC probe gives no good sample of the live memory, or null for a good probe.
 function probeProblem(g) {
     if (String(g.collected).includes('shell restarted')) return 'gnome-shell restarted during the probe';
     if (String(g.collected).includes('updater overlap'))
         return `an updater run overlapped each of ${PROBE_TRIES} tries of the probe`;
+    if (String(g.collected).includes('no poll')) return 'the helper of the extension did not poll before the probe';
     if (g.trim === undefined) return 'no malloc_trim (a probe of an older sampler, with one GC pass)';
     if (g.gc_passes !== GC_PASSES)
         return `${Number.isFinite(g.gc_passes) ? g.gc_passes : 0} of ${GC_PASSES} GC passes proven (${g.collected})`;
     if (g.trim !== 'ok') return `malloc_trim failed: ${g.trim_detail || 'no reason'}`;
     if (typeof g.anon_trim_kb !== 'number') return 'no sample after the trim';
     return null;
+}
+
+// The use of a CPU counter (key, with unit per second) between its first and its last value:
+// {used, share}. NaN, which fails each check, if they do not span the soak.
+function cpuUse(role, key, unit = 1) {
+    const rows = role.samples.filter(s => typeof s[key] === 'number');
+    const first = rows[0], last = rows[rows.length - 1];
+    if (rows.length < 2 || first.elapsed_s > MAX_SAMPLE_GAP_S || role.cut - last.elapsed_s > MAX_SAMPLE_GAP_S)
+        return {used: NaN, share: NaN};
+    const used = (last[key] - first[key]) / unit;
+    return {used, share: used / (last.elapsed_s - first.elapsed_s) * 100};
 }
 
 // Linear trend in KB per hour of y over the samples, and the growth over their span.
@@ -188,8 +214,10 @@ function loadRole(dir, name) {
     const label = /^label mode: (.*)$/m.exec(info);
     // The first line of soak-info.txt: "role <role>, <n> s, GC probe every <n> s, start ...".
     const interval = /GC probe every (\d+) s/.exec(info);
+    const source = /^data source: (.*)$/m.exec(info);
     return {
         name, dir, all, gc, runs, label: label ? label[1] : null, samples: all,
+        source: source ? source[1] : null,
         gcInterval: interval ? Number(interval[1]) : DEFAULT_GC_INTERVAL_S,
     };
 }
@@ -230,9 +258,8 @@ function shellSummary(role, warmup) {
         liveProbes: live.length,
         gcProbes: role.gc.length,
         shellJournal: last.shell_journal_lines,
-        seconds,
-        cpu: last.shell_cpu_s - first.shell_cpu_s,
-        groupCpu: (last.group_cpu_us - first.group_cpu_us) / 1e6,
+        cpu: cpuUse(role, 'shell_cpu_s'),
+        groupCpu: cpuUse(role, 'group_cpu_us', 1e6),
     };
     print(`${role.name}: ${samples.length} samples over ${hms(seconds)}; gnome-shell PID changes: ${result.restarts}; ` +
         `samples without gnome-shell: ${samples.length - alive.length}`);
@@ -251,8 +278,8 @@ function shellSummary(role, warmup) {
             `before ${value(g.anon_before_kb)}, after 1 GC ${value(oneGc(g, 'anon'))}, ` +
             `after ${GC_PASSES} GCs ${value(g.anon_gc3_kb)}, after the trim ${value(g.anon_trim_kb)}`);
     }
-    print(`  CPU: gnome-shell ${fixed(result.cpu)} s (${fixed(result.cpu / seconds * 100, 3)} % of one core), ` +
-        `shell service with its children ${fixed(result.groupCpu)} s (${fixed(result.groupCpu / seconds * 100, 3)} %)`);
+    print(`  CPU: gnome-shell ${fixed(result.cpu.used)} s (${fixed(result.cpu.share, 3)} % of one core), ` +
+        `shell service with its children ${fixed(result.groupCpu.used)} s (${fixed(result.groupCpu.share, 3)} %)`);
     const metadata = alive.filter(s => typeof s.metadata_write_bytes === 'number');
     print(`  gnome-shell journal lines: ${result.shellJournal}; gvfsd-metadata write_bytes: ` +
         (metadata.length ? `${metadata[metadata.length - 1].metadata_write_bytes} at the end` : 'no gvfsd-metadata process'));
@@ -393,7 +420,140 @@ function runChecks(role) {
             '(see journal.txt at the same time)');
 }
 
-// Spec 7.4, check 5, for one updater role against the control: the live memory (the
+// The entries of shell-journal.txt: {time, pid, text}. text can have more than one line.
+function readJournal(path) {
+    if (!GLib.file_test(path, GLib.FileTest.EXISTS)) return {entries: [], lineCount: 0};
+    const lines = readText(path).split('\n').slice(0, -1);
+    const entries = [];
+    for (const line of lines) {
+        const match = /^(\d\S+) \S+ .*?\[(\d+)\]: (.*)$/.exec(line);
+        if (match) entries.push({time: match[1], pid: Number(match[2]), text: match[3]});
+        else if (entries.length) entries[entries.length - 1].text += `\n${line}`;
+    }
+    return {entries, lineCount: lines.length};
+}
+
+// Numbers and addresses are different in each message of the same kind.
+const kindOf = text => text.split('\n')[0].replace(/0x[0-9a-f]+|\d+/g, 'N');
+
+// One REVIEW line for each different kind(text).
+function reviewMessages(name, what, entries, kind) {
+    const kinds = new Map();
+    for (const entry of entries) {
+        const key = kind(entry.text);
+        if (!kinds.has(key)) kinds.set(key, []);
+        kinds.get(key).push(entry);
+    }
+    for (const list of kinds.values())
+        print(`REVIEW: ${name}: ${what}: ${list.length} × ${list[0].text.split('\n')[0]} ` +
+            `(first ${list[0].time}, last ${list[list.length - 1].time}); it needs a known cause`);
+}
+
+// The helper process and the journal of the extension.
+function extensionChecks(role, control) {
+    const {name} = role;
+    const first = role.all[0], last = role.all[role.all.length - 1];
+    if (role.source !== 'NEPTUN')
+        print(`REVIEW: ${name}: the data did not come from NEPTUN (data source: ${role.source ?? 'unknown'})`);
+
+    const rows = readTable(file(role.dir, 'helper.tsv'), {optional: true});
+    const here = rows.filter(r => r.helper_pid > 0);
+    const isNumber = value => typeof value === 'number';
+    // The values of the process, and those of its files. Only the error of a feed can be
+    // missing, in a sample without a helper.
+    const good = here.filter(r => r.helper_pss_kb > 0 && r.helper_pss_anon_kb > 0 && isNumber(r.helper_pss_shmem_kb) &&
+        isNumber(r.helper_cpu_s));
+    const unreadable = here.length - good.length +
+        rows.filter(r => !(Number.isInteger(r.helper_pid) && r.helper_pid >= 0) ||
+            ![r.poll_age_s, r.runtime_kb].every(isNumber) || (r.helper_pid !== 0 && !isNumber(r.feed_error))).length;
+    const gap = maxGap([first.elapsed_s, ...good.map(r => r.elapsed_s), last.elapsed_s]);
+    const pids = [...new Set(here.map(r => r.helper_pid))];
+    print(`helper of ${name}: ${rows.length} rows, ${good.length} with a helper and its values, PIDs ${pids.join(', ') || 'none'}`);
+    verdict(good.length > 0 && unreadable === 0 && gap <= MAX_SAMPLE_GAP_S,
+        `data: ${name}: helper.tsv has all values of the helper all over the soak ` +
+        `(largest gap ${gap} s, ${unreadable} times values not readable)`);
+    // A failed poll is a poll too. An age that is missing gives NaN.
+    const oldest = Math.max(...rows.map(r => (isNumber(r.poll_age_s) ? r.poll_age_s : NaN)));
+    verdict(rows.length > 0 && oldest <= MAX_POLL_AGE_S,
+        `${name}: the helper polled at most ${MAX_POLL_AGE_S} s before each sample (largest ${oldest} s)`);
+    const covered = role.gc.filter(g => g.covered === 'true').length;
+    verdict(role.gc.length > 0 && covered === role.gc.length,
+        `${name}: every wallpaper actor shows a map at each GC probe (${covered} of ${role.gc.length})`);
+    const errors = rows.filter(r => r.feed_error > 0);
+    if (errors.length)
+        print(`REVIEW: ${name}: a feed has an error in ${errors.length} samples (first at ${hms(errors[0].elapsed_s)}, ` +
+            `last at ${hms(errors[errors.length - 1].elapsed_s)}); it needs a known cause`);
+    for (let i = 1; i < pids.length; i++)
+        print(`REVIEW: ${name}: the helper restarted: PID ${pids[i - 1]} -> ${pids[i]} at ` +
+            `${hms(here.find(r => r.helper_pid === pids[i]).elapsed_s)}; it needs a known cause`);
+    const away = rows.filter(r => r.helper_pid === 0);
+    if (away.length)
+        print(`REVIEW: ${name}: no helper in ${away.length} samples (first at ${hms(away[0].elapsed_s)}, ` +
+            `last at ${hms(away[away.length - 1].elapsed_s)}); it needs a known cause`);
+
+    // A leak is in the anonymous or in the shmem part. The whole PSS also changes when another
+    // container of the same image starts or stops.
+    // Helpers that run at the same time count together.
+    const samples = [...new Set(good.map(r => r.epoch))].map(epoch => {
+        const list = good.filter(r => r.epoch === epoch);
+        const sum = key => list.reduce((total, r) => total + r[key], 0);
+        return {elapsed_s: list[0].elapsed_s, helpers: list.length, pss: sum('helper_pss_kb'),
+            anon: sum('helper_pss_anon_kb'), shmem: sum('helper_pss_shmem_kb'), runtime_kb: list[0].runtime_kb};
+    });
+    const several = samples.filter(r => r.helpers > 1);
+    if (several.length)
+        print(`REVIEW: ${name}: more than one helper in ${several.length} samples (first at ${hms(several[0].elapsed_s)}, ` +
+            `last at ${hms(several[several.length - 1].elapsed_s)}); it needs a known cause`);
+    const own = r => r.anon + r.shmem;
+    const halvesOf = list => [r => r.elapsed_s < role.cut / 2, r => r.elapsed_s >= role.cut / 2]
+        .map(isIn => list.filter(r => r.elapsed_s <= role.cut && isIn(r)));
+    const most = (list, value) => Math.max(...list.map(value));
+    // A half without samples gives -Infinity or NaN, and fails.
+    const judge = (list, value, what) => {
+        const [before, after] = halvesOf(list).map(half => most(half, value));
+        verdict(Number.isFinite(after - before) && after - before <= HELPER_LIMIT_KB,
+            `${name}: ${what} in the second half is at most ${HELPER_LIMIT_KB} KB more than in the first half ` +
+            `(${fixed(after - before, 0)} KB)`);
+    };
+    for (const [i, half] of halvesOf(samples).entries()) {
+        if (half.length === 0) continue;
+        print(`  ${i ? 'second' : 'first'} half: ${half.length} samples; largest PSS KB: anonymous + shmem ${most(half, own)}, ` +
+            `anonymous ${most(half, r => r.anon)}, shmem ${most(half, r => r.shmem)}, ` +
+            `whole ${most(half, r => r.pss)} (not judged); runtime folder ${most(half, r => r.runtime_kb)} KB`);
+    }
+    // The largest CPU time of each process counts from its start.
+    const cpu = pids.reduce((sum, pid) => sum + Math.max(0, ...good.filter(r => r.helper_pid === pid).map(r => r.helper_cpu_s)), 0);
+    print(`  CPU time of the helper: ${fixed(cpu)} s (it is a part of the Shell service below)`);
+    judge(samples, own, 'the largest anonymous + shmem PSS of the helper');
+    judge(rows, r => r.runtime_kb, 'the largest size of the runtime folder');
+
+    const journal = readJournal(file(role.dir, 'shell-journal.txt'));
+    verdict(journal.lineCount > 0 && journal.lineCount === last.shell_journal_lines,
+        `data: ${name}: shell-journal.txt is complete (${journal.lineCount} lines, the last sample counted ` +
+        `${last.shell_journal_lines === '' ? 'none' : last.shell_journal_lines})`);
+    const isOwn = entry => entry.text.includes('gnome-air-raid-map') || pids.includes(entry.pid);
+    const ownEntries = journal.entries.filter(isOwn);
+    print(`  journal of the Shell: ${journal.entries.length} messages, ${ownEntries.length} of the extension and its helper`);
+    reviewMessages(name, 'journal message of the extension', ownEntries, text => text);
+    // An effect of the extension can give a message of the Shell without the name of the
+    // extension, or more messages of a kind that the control has too. The messages of the
+    // login are different in each session, so the first sample of each session is the start.
+    const during = (entries, {epoch}) => entries.filter(({time}) =>
+        !(Date.parse(time.replace(/(\d\d)(\d\d)$/, '$1:$2')) < epoch * 1000));
+    const controlKinds = during(readJournal(file(control.dir, 'shell-journal.txt')).entries, control.all[0])
+        .map(entry => kindOf(entry.text));
+    const others = during(journal.entries, first).filter(entry => !isOwn(entry));
+    for (const kind of new Set(others.map(entry => kindOf(entry.text)))) {
+        const list = others.filter(entry => kindOf(entry.text) === kind);
+        const count = controlKinds.filter(k => k === kind).length;
+        if (count === 0)
+            reviewMessages(name, 'message of the Shell that the control does not have', list, kindOf);
+        else if (list.length > 3 * count && list.length >= count + 10)
+            reviewMessages(name, `message of the Shell that is more frequent than in the control (${count} there)`, list, kindOf);
+    }
+}
+
+// Spec 7.4, check 5, for one role against the control: the live memory (the
 // plateau rule) and the CPU time. The raw and the one-GC trends are information only.
 function shellChecks(updater, control, span) {
     const added = (key) => updater[key].slope - control[key].slope;
@@ -423,20 +583,21 @@ function shellChecks(updater, control, span) {
     verdict(Number.isFinite(addedRise) && addedRise <= limit,
         `${updater.name}: gnome-shell live memory: the rise of the largest value from the first to the second half, ` +
         `minus the rise of the control, is at most ${LIVE_LIMIT_UNITS} units (added rise ${fixed(addedRise, 0)} KB)`);
-    const addedCpu = (updater.cpu / updater.seconds - control.cpu / control.seconds) * 100;
-    const addedGroupCpu = (updater.groupCpu / updater.seconds - control.groupCpu / control.seconds) * 100;
+    const addedCpu = updater.cpu.share - control.cpu.share;
+    const addedGroupCpu = updater.groupCpu.share - control.groupCpu.share;
     print(`  CPU: ${fixed(addedCpu, 3)} % of one core (with the children of the shell: ${fixed(addedGroupCpu, 3)} %)`);
     // The verdict uses the shell service with its children: the Shell starts the glycin
     // image loaders in its service to decode each new picture, so the updater causes
     // that work too.
-    verdict(addedGroupCpu < 1, `${updater.name}: gnome-shell: the updater adds less than 1 % of one core ` +
+    const subject = updater.name === 'extension' ? 'extension' : 'updater';
+    verdict(addedGroupCpu < 1, `${updater.name}: gnome-shell: the ${subject} adds less than 1 % of one core ` +
         `to the shell service with its children (${fixed(addedGroupCpu, 3)} %)`);
 }
 
 function soak(dir, expect) {
     if (!isDir(file(dir, 'control'))) throw new Error(`${dir}: no control folder`);
-    const roleNames = ['updater', 'updater-unchanged'].filter(name => isDir(file(dir, name)));
-    if (roleNames.length === 0) throw new Error(`${dir}: no updater folder`);
+    const roleNames = ['updater', 'updater-unchanged', 'extension'].filter(name => isDir(file(dir, name)));
+    if (roleNames.length === 0) throw new Error(`${dir}: no updater or extension folder`);
     const roles = [...roleNames, 'control'].map(name => loadRole(file(dir, name), name));
     // PSS divides shared pages between all processes that map them, also across the
     // containers. When one container stops, the PSS of the others jumps. The shell
@@ -462,7 +623,8 @@ function soak(dir, expect) {
     for (const role of roles) dataChecks(role, expect);
     print('');
     for (const role of roles.filter(r => r.name !== 'control')) {
-        runChecks(role);
+        if (role.name === 'extension') extensionChecks(role, roles[roles.length - 1]);
+        else runChecks(role);
         print('');
     }
     print('gnome-shell (spec 7.4, check 5):');

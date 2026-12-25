@@ -328,10 +328,16 @@ the updater. The README tells the user to use one.
   without the extension. Pass:
   - the memory of `gnome-shell` passes the plateau rule of check 5 of the
     first design (section 7.4), with its limit of 2 units (16,200 KB);
-  - the memory of the helper: the largest PSS in the second half of the run is at
-    most 8,100 KB more than the largest in the first half;
+  - the memory of the helper: the largest anonymous + shmem PSS in the second half
+    of the run is at most 8,100 KB more than the largest in the first half. The
+    whole PSS also changes when another container of the same image starts or
+    stops, so it is only information. No sample is taken during a draw;
+  - the size of the runtime folder of the extension: the same limit;
+  - the last poll of the helper is at most 90 s old in each sample;
+  - every wallpaper actor shows a map at each GC probe;
   - the extension adds less than 1 % of one core, helper included;
-  - every journal warning has a known cause.
+  - every journal warning has a known cause. The same for a restart of the
+    helper, and for an error of a feed.
 
   The soak tools watch the systemd service of the updater now. The plan adds
   the extension to them.

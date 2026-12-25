@@ -62,6 +62,18 @@
 #                failure), PSS, anonymous PSS, shmem PSS and RSS of the four samples,
 #                and the time of the last sample. The probe runs in the background: the
 #                sampler samples and polls as usual.
+#                The extension has no service. Its helper saves feeds.json after each poll,
+#                just before it draws the pictures. So in the extension container, a change
+#                of the time of that file is the end of a run, and an overlap. The probe
+#                waits and tries again in the same way. A try without a poll before it is bad:
+#                after three such tries, "collected" is "no poll". The line has one more
+#                column, covered: true if every wallpaper actor shows a map (covered.js).
+#   helper.tsv   only in the extension container, after each sample: one row for each helper
+#                process of the extension in the Shell service (PID, PSS, CPU time, the
+#                anonymous and shmem parts of the PSS), with the age of feeds.json, 1 if one
+#                of the feeds in it has an error (else 0; empty if it is not readable), and the size of the runtime folder
+#                of the extension. Without a helper, the row has the PID 0 and no values of
+#                the process. The sampler does not sample during a draw (see sample_helper).
 #   journal.txt        the journalctl --user lines of the two units.
 #   shell-journal.txt  the journalctl --user lines of gnome-test-shell.service.
 #   journal-user-end.txt  the whole user journal, at the end.
@@ -71,11 +83,16 @@ set -u
 OUT=${GNOME_TEST_SOAK_OUT:-/out}
 # The folder of the journal cursors (a test gives a folder of its own).
 CURSOR_DIR=${GNOME_TEST_SOAK_CURSOR_DIR:-/var/tmp}
+# The folder of the control groups (a test gives a fake one).
+CGROUPS=${GNOME_TEST_SOAK_CGROUPS:-/sys/fs/cgroup}
+ROLE=${GNOME_TEST_SOAK_ROLE:-}
+UUID=gnome-air-raid-map@p5ych0.github.io
 seconds=$1
 TEST_USER=tester
 TEST_UID=$(id -u "$TEST_USER")
 TEST_HOME=$(getent passwd "$TEST_USER" | cut -d: -f6)
-TEST_RUNTIME=/run/user/$TEST_UID
+TEST_RUNTIME=${GNOME_TEST_SOAK_RUNTIME:-/run/user/$TEST_UID}
+FEEDS=$TEST_RUNTIME/$UUID/feeds.json
 UNITS=(gnome-air-raid-map.service gnome-air-raid-map-failed.service)
 TICKS=$(getconf CLK_TCK)
 
@@ -138,11 +155,31 @@ gc_pass() {
     shell_eval 'imports.system.gc(); globalThis.__soakProbe.deref() === undefined'
 }
 
+# The time of the last poll of the helper of the extension, or nothing. The decimal mark
+# depends on the locale.
+last_poll() {
+    stat -c %.Y "$FEEDS" 2> /dev/null
+}
+
+# The Shell shows the map on every wallpaper actor: true, false or error.
+is_covered() {
+    shell_eval "$(cat "$(dirname "${BASH_SOURCE[0]}")/covered.js")"
+}
+
 # In an updater container: waits until a run of the updater ends, 60 s at most. A run
 # starts every 30 s and takes about 0.5 s, so the probe that follows usually has no picture
-# change.
+# change. In the extension container, it waits for a poll of the helper,
+# and fails without one: the helper polls every 30 s, also when the server does not answer.
 wait_run_end() {
     local unit=${UNITS[0]} id0 state0 id state i
+    if [ "$ROLE" = extension ]; then
+        id0=$(last_poll)
+        for ((i = 0; i < 60; i++)); do
+            [ "$(last_poll)" = "$id0" ] || return 0
+            sleep 1
+        done
+        return 1
+    fi
     id0=$(user_show -p InvocationID --value "$unit" 2> /dev/null)
     [ -n "$id0" ] || return 0
     state0=$(user_show -p ActiveState --value "$unit" 2> /dev/null)
@@ -181,8 +218,13 @@ trim_request() {
 # as overlapped, unless the load is "not-found": that is the control container, which has
 # no updater. A start read that fails (a bus error, or a user manager that does not
 # answer) gives no line, so the id, the state and the load are all empty.
+# In the extension container, the id is the time of the last poll.
 overlapped() {
     local unit=${UNITS[0]} id state
+    if [ "$ROLE" = extension ]; then
+        [ -z "$1" ] || [ "$(last_poll)" != "$1" ]
+        return
+    fi
     if [ -z "$1" ]; then
         [ "$3" != not-found ]
         return
@@ -196,10 +238,11 @@ overlapped() {
 
 # One GC probe and its line in gc.tsv. It runs in the background.
 gc_probe() {
-    local pid epoch before gc1 gc3 trim after results passes result i try t0 id0 state0 load0 key value kept=0 reasons=()
+    local pid epoch before gc1 gc3 trim after results passes result i try t0 id0 state0 load0 key value kept=0 reasons=() polled
     for ((try = 1; try <= PROBE_TRIES; try++)); do
         results=() passes=0 t0=$(date +%s)
-        wait_run_end
+        polled=1
+        wait_run_end || polled=0
         sleep 5
         # The InvocationID, the ActiveState and the LoadState at the start of the try, from
         # one read.
@@ -207,6 +250,8 @@ gc_probe() {
         while IFS='=' read -r key value; do
             case $key in InvocationID) id0=$value ;; ActiveState) state0=$value ;; LoadState) load0=$value ;; esac
         done < <(user_show -p InvocationID -p ActiveState -p LoadState "${UNITS[0]}" 2> /dev/null)
+        # Without a poll, the id stays empty, so the try counts as overlapped.
+        [ "$ROLE" != extension ] || [ $polled -eq 0 ] || id0=$(last_poll)
         pid=$(shell_pid)
         epoch=$(date +%s)
         before=$(memory "$pid")
@@ -224,43 +269,105 @@ gc_probe() {
         # The line keeps this try (kept=1) if no run overlapped it, or if its trim failed:
         # a failed trim fails the probe anyway, and another try would only hide the reason.
         if [ "${trim%%$'\t'*}" != ok ] || ! overlapped "$id0" "$state0" "$load0"; then kept=1; break; fi
-        echo "$(date -Is) GC probe try $try of $PROBE_TRIES took $(($(date +%s) - t0)) s: an updater run" \
-            "overlapped it; the sample is discarded" >> "$OUT/sampler.log"
+        echo "$(date -Is) GC probe try $try of $PROBE_TRIES took $(($(date +%s) - t0)) s:" \
+            "$([ $polled -eq 1 ] && echo 'an updater run overlapped it' || echo 'no poll before it'); the sample is discarded" >> "$OUT/sampler.log"
     done
     [ "$(shell_pid)" = "$pid" ] || reasons+=("shell restarted")
-    [ $kept -eq 1 ] || reasons+=("updater overlap")
+    if [ $kept -eq 0 ]; then
+        if [ $polled -eq 1 ]; then reasons+=("updater overlap"); else reasons+=("no poll"); fi
+    fi
     [ ${#reasons[@]} -eq 0 ] || results=("${reasons[@]}")
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$epoch" "$((epoch - start))" "$pid" \
-        "$(IFS=,; echo "${results[*]}")" "$passes" "$trim" "$before" "$gc1" "$gc3" "$after" "$(date +%s)" \
+    after+=$'\t'$(date +%s)
+    [ "$ROLE" != extension ] || after+=$'\t'$(is_covered)
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$epoch" "$((epoch - start))" "$pid" \
+        "$(IFS=,; echo "${results[*]}")" "$passes" "$trim" "$before" "$gc1" "$gc3" "$after" \
         >> "$OUT/gc.tsv"
 }
 
+# cpu_time <pid>: utime and stime (fields 14 and 15 of /proc/<pid>/stat), in seconds.
+cpu_time() {
+    awk -v t="$TICKS" '{ sub(/^.*\) /, ""); printf "%.2f", ($12 + $13) / t }' "/proc/$1/stat" 2> /dev/null
+}
+
+# is_helper <pid>. A process that ended has no command line, also when its parent did not
+# read its status yet.
+is_helper() {
+    [[ $(tr '\0' ' ' 2> /dev/null < "/proc/$1/cmdline") == *"/$UUID/renderer/main.js "* ]]
+}
+
+# 1 if a feed in feeds.json has an error, else 0. Nothing if the file does not have both feeds.
+feed_error() {
+    gjs -c 'const [, bytes] = imports.gi.GLib.file_get_contents(ARGV[0]);
+        const {alerts, threats} = JSON.parse(new TextDecoder().decode(bytes));
+        const errors = [alerts.error, threats.error];
+        if (!errors.every(error => typeof error === "string")) throw new Error("no error text");
+        print(errors.some(error => error !== "") ? 1 : 0);' "$FEEDS" 2> /dev/null
+}
+
+# sample_helper <control group of the Shell service>. For less than 1 s after each save of
+# feeds.json, the helper has 14 MB more: the buffers of the picture that it draws. So this
+# waits until the save is 5 s old, for 10 s at most, and reads again if a save came meanwhile.
+# After a save during the second read too, the sample has no row.
+sample_helper() {
+    local p id now age='' memory cpu rows feeds settled=0 try i
+    for try in 1 2; do
+        for ((i = 0; ; i++)); do
+            id=$(last_poll) now=$(date +%s)
+            [ -z "$id" ] || age=$((now - ${id%[.,]*}))
+            [ -n "$id" ] && [ "$age" -lt 5 ] && [ $i -lt 10 ] || break
+            sleep 1
+        done
+        feeds=$(printf '%s\t%s\t%s' "$age" "$(feed_error)" \
+            "$(du -sk "$TEST_RUNTIME/$UUID" 2> /dev/null | cut -f1)")
+        rows=()
+        for p in $(cat "$CGROUPS$1/cgroup.procs" 2> /dev/null); do
+            is_helper "$p" || continue
+            memory=$(awk '/^Pss:/ { p = $2 } /^Pss_Anon:/ { a = $2 } /^Pss_Shmem:/ { s = $2 }
+                END { printf "%s\t%s\t%s", p, a, s }' "/proc/$p/smaps_rollup" 2> /dev/null)
+            cpu=$(cpu_time "$p")
+            # The process can end during the read. An empty value of a process that runs stays.
+            is_helper "$p" || continue
+            rows+=("$p"$'\t'"${memory%%$'\t'*}"$'\t'"$cpu"$'\t'"${memory#*$'\t'}")
+        done
+        if [ "$(last_poll)" = "$id" ]; then settled=1; break; fi
+    done
+    if [ $settled -eq 0 ]; then
+        echo "$(date -Is) no helper sample: a poll came during both reads" >> "$OUT/sampler.log"
+        return
+    fi
+    [ ${#rows[@]} -gt 0 ] || rows=($'0\t\t\t\t')
+    for p in "${rows[@]}"; do
+        printf '%s\t%s\t%s\t%s\n' "$now" "$((now - start))" "$p" "$feeds" >> "$OUT/helper.tsv"
+    done
+}
+
 sample() {
-    local now pid memory='' cpu='' cgroup group_pss=0 group_mem='' group_cpu='' p metadata
+    local now pid memory='' cpu='' cgroup group_pss=0 group_mem='' group_cpu='' p metadata journal_lines=''
     now=$(date +%s)
     pid=$(shell_pid)
     if [ "$pid" -gt 0 ] && [ -r "/proc/$pid/stat" ]; then
         memory=$(memory "$pid")
-        # Fields 14 and 15 of /proc/<pid>/stat: utime and stime in clock ticks.
-        cpu=$(awk -v t="$TICKS" '{ sub(/^.*\) /, ""); printf "%.2f", ($12 + $13) / t }' "/proc/$pid/stat")
+        cpu=$(cpu_time "$pid")
     else
         pid=0 memory=$'\t\t\t'
     fi
     cgroup=$(user_show -p ControlGroup --value gnome-test-shell.service 2> /dev/null)
-    if [ -n "$cgroup" ] && [ -d "/sys/fs/cgroup$cgroup" ]; then
-        for p in $(cat "/sys/fs/cgroup$cgroup/cgroup.procs"); do
+    if [ -n "$cgroup" ] && [ -d "$CGROUPS$cgroup" ]; then
+        for p in $(cat "$CGROUPS$cgroup/cgroup.procs"); do
             group_pss=$((group_pss + $(awk '/^Pss:/ { print $2 }' "/proc/$p/smaps_rollup" 2> /dev/null || echo 0)))
         done
-        group_mem=$(cat "/sys/fs/cgroup$cgroup/memory.current")
-        group_cpu=$(awk '/^usage_usec/ { print $2 }' "/sys/fs/cgroup$cgroup/cpu.stat")
+        group_mem=$(cat "$CGROUPS$cgroup/memory.current")
+        group_cpu=$(awk '/^usage_usec/ { print $2 }' "$CGROUPS$cgroup/cpu.stat")
     fi
     metadata=$(pgrep -u "$TEST_USER" -x gvfsd-metadata | head -n 1)
     [ -z "$metadata" ] || metadata=$(awk '/^write_bytes:/ { print $2 }' "/proc/$metadata/io" 2> /dev/null)
     journal_append journal.txt "${UNITS[@]}"
-    journal_append shell-journal.txt gnome-test-shell.service
+    # Without a count, summarize.js knows that the journal is not complete.
+    ! journal_append shell-journal.txt gnome-test-shell.service || journal_lines=$(wc -l < "$OUT/shell-journal.txt")
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$now" "$((now - start))" "$pid" "$memory" "$cpu" \
         "$group_pss" "$group_mem" "$group_cpu" \
-        "$(wc -l < "$OUT/journal.txt")" "$(wc -l < "$OUT/shell-journal.txt")" "$metadata" >> "$OUT/samples.tsv"
+        "$(wc -l < "$OUT/journal.txt")" "$journal_lines" "$metadata" >> "$OUT/samples.tsv"
+    [ "$ROLE" != extension ] || sample_helper "${cgroup:-/none}"
 }
 
 declare -A last=()
@@ -295,6 +402,11 @@ printf '# start_epoch\tunit\tinvocation\tresult\tstatus\tseconds\tpeak_bytes\tsw
 printf '# %s\n' "$(printf '%s\t' epoch elapsed_s shell_pid collected gc_passes trim trim_detail \
     {pss,anon,shmem,rss}_before_kb {pss,anon,shmem,rss}_gc1_kb {pss,anon,shmem,rss}_gc3_kb \
     {pss,anon,shmem,rss}_trim_kb end_epoch)" | sed 's/\t$//' > "$OUT/gc.tsv"
+if [ "$ROLE" = extension ]; then
+    sed -i 's/$/\tcovered/' "$OUT/gc.tsv"
+    printf '# %s\n' "$(printf '%s\t' epoch elapsed_s helper_pid helper_pss_kb helper_cpu_s helper_pss_anon_kb \
+        helper_pss_shmem_kb poll_age_s feed_error runtime_kb)" | sed 's/\t$//' > "$OUT/helper.tsv"
+fi
 : > "$OUT/journal.txt"
 : > "$OUT/shell-journal.txt"
 rm -f "$CURSOR_DIR"/gnome-test-soak-*.cursor
