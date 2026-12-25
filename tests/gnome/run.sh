@@ -26,6 +26,10 @@ out="$here/out/$image-$scenario"
 rm -rf "$out"
 mkdir -p "$out"
 
+# The scenarios of the extension install the package of tools/build-extension.sh, which
+# needs zip. The images do not have it, so this runs on the host.
+case $scenario in extension*) "$repo/tools/build-extension.sh" "$out" > /dev/null ;; esac
+
 # The layer cache makes this fast when the Containerfile did not change.
 # The Containerfile comes on stdin, so the build has no context directory.
 tag="localhost/gnome-air-raid-map-test:$image"

@@ -365,6 +365,7 @@ The output goes to `tests/gnome/out/<image>-<scenario>/`.
 | `run` | Runs the updater 3 times against NEPTUN, 30 seconds apart, and takes a screenshot after each run. |
 | `reload` | Writes 100 pictures with each reload method and checks that GNOME shows each one. |
 | `layouts` | Checks the monitor layouts of the table in "Multiple monitors". |
+| `extension` | Builds and installs the package of the live extension (in development), and checks the map on the desktop. Needs `zip` on your computer. |
 | `install` | Installs the program, shows the failure banner, and uninstalls the program. |
 
 `tests/gnome/run-systemd.sh <image> systemd` tests the real units and
