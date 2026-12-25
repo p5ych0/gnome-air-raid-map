@@ -99,17 +99,6 @@ bad_file() {
     turn_off
 }
 
-# Prints each different stack of the counted new objects as "#" lines, and fails if there is one.
-no_new_objects() {
-    local stacks
-    equal "$(shell_eval '{ const {uploads, ...objects} = test.counts; objects; }')" \
-        '{"settings":0,"backgrounds":0,"actors":0}' && return
-    stacks=$(shell_eval '{ const {uploads, ...objects} = test.stacks; [...new Set(Object.values(objects).flat())]; }')
-    # The reply has each line end as an escape sequence.
-    printf '%s\n' "$stacks" | sed -E 's/\\+n/\n/g' | sed 's/^/# /'
-    return 1
-}
-
 updates() {
     local i
     gray_file "$FRAMES/white.rgb" $((5760 * 1080)) 377

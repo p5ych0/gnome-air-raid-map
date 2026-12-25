@@ -104,7 +104,7 @@ async function withRenderer(script, fn, options = {}) {
         return options[name]?.(t, ...args) ?? true;
     };
     const renderer = t.renderer = new Renderer({argv: options.argv ?? ['gjs', '-m', `${dir}/helper.js`, dir],
-        runtimeDir: `${dir}/run`, clock: () => t.now, silenceMs: options.silenceMs,
+        runtimeDir: `${dir}/run`, clock: () => t.now,
         onFrame: event('onFrame'), onSilent: event('onSilent'), onCurrent: event('onCurrent'),
         onStopped: event('onStopped')});
     const {timeout_add, timeout_add_seconds} = GLib;
@@ -274,6 +274,8 @@ test('a helper that hangs dies at 90 s, and onSilent runs once', () =>
         // The new {} starts a new silence.
         t.now = 185000;
         await until(() => t.count('onSilent') === 2, 'the second silence');
+        // This took longer than the time of the guard.
+        assertEqual(t.checkTimers.length, 1, 'the guard ran');
     }));
 
 // GJS 1.80 can drop a timer: see _watch() in renderer.js.
@@ -365,21 +367,6 @@ test('a picture message keeps the helper, but does not end the silence', () =>
         assertTrue(isRunning(t.pids()[0]), 'killed');
         assertDeepEqual(t.warnings, []);
     }));
-
-test('another silence limit changes onSilent, but not the kill', () =>
-    withRenderer('receiveAll();', async t => {
-        await until(() => t.pids().length === 1, 'the helper');
-        await moveTo(t, 2999);
-        assertDeepEqual(t.events, []);
-        await moveTo(t, 3000);
-        assertDeepEqual(t.events, ['onSilent']);
-        await moveTo(t, 89999);
-        assertTrue(isRunning(t.pids()[0]), 'killed too early');
-        t.now = 90000;
-        await until(() => t.count('onStopped') === 1, 'the kill');
-        // This took longer than the time of the guard.
-        assertEqual(t.checkTimers.length, 1, 'the guard ran');
-    }, {silenceMs: 3000}));
 
 test('a helper that cannot start gives warnings and the silence', () =>
     withRenderer('', async t => {

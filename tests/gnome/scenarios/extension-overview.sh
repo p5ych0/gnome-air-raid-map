@@ -4,7 +4,8 @@
 #    again. The overview is open at the change to B and to C.
 # 2. The workspace switch animation, and the session mode of the lock screen.
 # 3. With the scripted helper: the round corners in the overview, and new pictures after a
-#    resume, after the loss of video memory, and after a monitor change.
+#    resume, after the loss of video memory, and after a monitor change. The failure banner has
+#    the same round corners.
 # Prints "ok <check>" or "FAILED <check>" for each check, and "#" lines.
 # Files: layout-<n>/ as in extension.sh, overview.png (the map in the overview), and
 # <name>-wallpaper.png and <name>-map.png of the checks of the corners.
@@ -25,16 +26,6 @@ change_layout() {
     echo "# $1: expected [x, y, width, height, scale] $expected"
     wait_shell "$seconds" "test.isCovered() && $expected.every(([x, y, w, h]) => test.last[[x, y, w, h]])" || return 1
     wait_pictures "$expected" && desktop_shows_map "$1"
-}
-
-open_overview() {
-    shell_eval 'Main.overview.show(); true' > /dev/null
-    wait_shell 10 'Main.overview.visible && !Main.overview.animationInProgress'
-}
-
-close_overview() {
-    shell_eval 'Main.overview.hide(); true' > /dev/null
-    wait_shell 10 '!Main.overview.visible && !Main.overview.animationInProgress'
 }
 
 # overview_corners <name>: the white map covers exactly the wallpaper in the overview.
@@ -58,9 +49,6 @@ overview_corners() {
 corners_are_off() {
     equal "$(shell_eval '[...new Set(test.maps().map(a => a.get_effects().map(e => e.enabled).join()))]')" '["false"]'
 }
-
-# The lines that the scripted helper got from the Shell.
-helper_got() { [ "$(sed 's/^start .*/start/' "$SCRIPT.log" 2> /dev/null | xargs)" = "$1" ]; }
 
 # new_picture <color> <lines of the helper>: the redraw gave the next picture of the script.
 new_picture() { until_ok 5 helper_got "$2" && desktop_shows_color "$1"; }
@@ -133,6 +121,19 @@ turn_on
 check 'the first picture' new_picture '#ffffff' 'start shown'
 open_overview
 check 'overview: the corners' overview_corners corners
+# The banner must be white for corners.js. The maps are gone, so only the banner is white.
+workspaces=$(shell_eval 'test.workspaces()')
+shell_eval 'test.extension()._layer.setBanner(true);
+    test.banners().forEach(b => { b.style = "background-color: #ffffff;"; b.get_first_child().hide(); });
+    test.maps().forEach(a => { a.content = null; }); true' > /dev/null
+check 'overview: the corners of the banner' overview_corners corners-banner
+check 'overview: the workspaces keep their size with the banner' \
+    equal "$(shell_eval 'test.workspaces()')" "$workspaces"
+shell_eval '{
+    const layer = test.extension()._layer, [{content}] = layer._pictures.values();
+    layer.setBanner(false);
+    test.maps().forEach(a => { a.content = content; });
+} true' > /dev/null
 shell_eval 'test.strut = new imports.gi.St.Widget({x: 0, y: 0, width: 200, height: 1080});
     Main.layoutManager.addChrome(test.strut, {affectsStruts: true}); true' > /dev/null
 check 'overview: the work area gets smaller' wait_shell 5 \

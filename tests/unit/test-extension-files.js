@@ -39,7 +39,7 @@ const files = packageFiles();
 const scripts = [...files.keys()].filter(name => name.endsWith('.js'));
 
 // The modules that a file imports: import ... from 'x', import 'x', import('x'), export ... from 'x'.
-const importsOf = name => [...files.get(name).matchAll(/^(?:import|export|\})[^'"\n]*?['"]([^'"\n]+)['"]|\bimport\(\s*['"]([^'"\n]+)['"]/gm)]
+const importsOf = name => [...files.get(name).matchAll(/^(?:import\s*|(?:import|export|\})[^'"\n]*?\bfrom\s*)['"]([^'"\n]+)['"]|\bimport\(\s*['"]([^'"\n]+)['"]/gm)]
     .map(match => match[1] ?? match[2]);
 
 // The path in the package of a relative import.
@@ -67,7 +67,8 @@ test('the package has the license, and every script has its line', () => {
 
 test('the code in GNOME Shell imports only allowed modules', () => {
     const shell = scripts.filter(name => !name.includes('/'));
-    assertDeepEqual(shell.sort(), ['corners.js', 'extension.js', 'mapLayer.js', 'renderer.js', 'rules.js']);
+    assertDeepEqual(shell.sort(), ['banner.js', 'bannerText.js', 'corners.js', 'extension.js', 'mapLayer.js',
+        'renderer.js', 'rules.js']);
     for (const name of shell) {
         assertTrue(!/\bimports\./.test(files.get(name)), `${name} uses the old imports`);
         for (const module of importsOf(name))
