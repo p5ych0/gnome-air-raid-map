@@ -17,6 +17,7 @@
 - Files in `extension/` never import Gdk, Gtk, Adw, Cairo, or Soup, and make no blocking file or network call. `Gio.Subprocess` and a read of a mapped file in RAM are allowed.
 - Files in `renderer/` never import Clutter, Cogl, Meta, St, or Shell.
 - Nothing is made, connected, or changed before `enable()`. `disable()` removes all of it.
+- An update (a picture message or `{}`) never makes a `Gio.Settings` or a `Meta.Background` object in the Shell.
 - UUID: `gnome-air-raid-map@p5ych0.github.io`.
 - Poll period 30 s. Request deadline 15 s. Boundary check every hour. Silence limit 90 s, with one clock for the banner and one clock for each helper. Restart delays 5 s, doubled up to 300 s; back to 5 s after a helper worked for 300 s.
 - No NEPTUN GeoJSON file in the repository.
@@ -121,18 +122,18 @@
 
 **Interfaces:**
 - Produces, in `extension/rules.js` (pure, times in ms):
-  - `class Rules { constructor(now); message(now); current(now); started(now); stopped(now) -> delayMs; silent(now) -> boolean; mustKill(now) -> boolean }`. `silent` is the banner clock; only `current` (a `{}`) sets it back. `mustKill` is the clock of the current helper.
+  - `class Rules { constructor(now, silenceMs = 90000); message(now); current(now); started(now); stopped(now) -> delayMs; silent(now) -> boolean; mustKill(now) -> boolean }`. `silent` is the banner clock; only `current` (a `{}`) sets it back. `mustKill` is the clock of the current helper: always 90,000 ms.
 - Produces, in `extension/renderer.js` (Gio and GLib only, so that plain `gjs` can test it):
-  - `class Renderer { constructor({argv, runtimeDir, onFrame, onSilent, onCurrent, onStopped, clock}); start(); redraw(); stop() }`. `onFrame(message)` returns `true` when the picture is shown or not needed, and `false` for a bad file. `onSilent()` runs once at 90 s. `onCurrent()` runs at each `{}`. `onStopped()` runs after each exit that `stop()` did not cause. The default clock is `GLib.get_monotonic_time()`, so the time of a suspend does not count.
+  - `class Renderer { constructor({argv, runtimeDir, onFrame, onSilent, onCurrent, onStopped, clock, silenceMs = 90000}); start(); redraw(); stop() }`. `onFrame(message)` returns `true` when the picture is shown or not needed, and `false` for a bad file. `onSilent()` runs once at 90 s. `onCurrent()` runs at each `{}`. `onStopped()` runs after each exit that `stop()` did not cause. The default clock is `GLib.get_monotonic_time()`, so the time of a suspend does not count.
 
-- [ ] **Step 1:** Write the tests of `Rules`: silent at 90,000 ms and not at 89,999 ms, also if no helper ever started; the delays are 5, 10, 20, 40, 80, 160, 300, 300 s; a helper that worked for 299 s does not reset the delay, one that worked for 300 s does; a picture message sets back only the clock of the helper, `{}` sets back both clocks, and neither sets back the delay; a picture at 60 s after the last `{}` does not move the silence past 90 s; a helper that starts at 155,000 ms of silence is not killed before 245,000 ms.
+- [ ] **Step 1:** Write the tests of `Rules`: silent at 90,000 ms and not at 89,999 ms, also if no helper ever started; the delays are 5, 10, 20, 40, 80, 160, 300, 300 s; a helper that worked for 299 s does not reset the delay, one that worked for 300 s does; a picture message sets back only the clock of the helper, `{}` sets back both clocks, and neither sets back the delay; a picture at 60 s after the last `{}` does not move the silence past 90 s; another `silenceMs` changes only `silent`, not `mustKill` and not the delays; a helper that starts at 155,000 ms of silence is not killed before 245,000 ms.
 - [ ] **Step 2:** Write the tests of `Renderer` with small GJS scripts as helpers: each picture message calls `onFrame`, and the script gets `shown` 50 ms or more after it; `redraw()` sends `redraw`; an invalid line and `onFrame` that returns `false` kill the helper; a helper that hangs gets SIGKILL at 90 s (test clock); `stop()` closes standard input, kills the helper (also a hung one), leaves no timer, and calls no callback later; each exit of a helper deletes the `frame-<pid>-*` files of that helper only, also when `stop()` comes during the restart delay; an `argv` that does not exist counts as a stop, and `start()` does not throw.
 - [ ] **Step 3:** Run it. Expected: it fails. Implement. Run `tests/run.sh`. Commit.
 
 ### Task 6: The map on the desktop, and the package
 
 **Files:**
-- Create: `extension/metadata.json`, `extension/extension.js`, `extension/mapLayer.js`, `tools/build-extension.sh`, `tests/gnome/scenarios/extension.sh`, `tests/gnome/scenarios/frame-png.js`, `tests/unit/test-extension-files.js`
+- Create: `extension/metadata.json`, `extension/extension.js`, `extension/mapLayer.js`, `tools/build-extension.sh`, `tests/gnome/scenarios/extension.sh`, `tests/gnome/scenarios/frame-png.js`, `tests/gnome/scenarios/scripted-helper.js`, `tests/unit/test-extension-files.js`
 - Modify: `.gitignore` (`/dist/`)
 
 **Interfaces:**
@@ -141,13 +142,17 @@
   - `tools/build-extension.sh` writes `dist/<uuid>.shell-extension.zip` with `metadata.json` and the files of `extension/` at the top, and `core/`, `renderer/`, the used files of `updater/`, and `LICENSE`.
   - `class MapLayer { constructor(); enable(); show(message) -> boolean; dropMaps(); disable() }`. `dropMaps()` forgets the memory maps of the pixel files and keeps the pictures on the screen. `extension.js` calls it at `onStopped` and at `monitors-changed`.
   - `tests/gnome/scenarios/frame-png.js <out dir> <message…>` makes one PNG of the whole layout and its `layout.json` from the `.rgb` files, for `compare.js`.
+  - `tests/gnome/scenarios/scripted-helper.js`: a helper that sends the lines of a file and writes down each line that it gets. A scenario copies it over `renderer/main.js` of the installed extension, so the extension needs no code for tests.
   - Each map actor has the name `gnome-air-raid-map`, for the tests.
 
 - [ ] **Step 1:** Write `test-extension-files.js`: `shell-version` is `["46","47","48","49","50","51"]`; no file in `extension/` imports a forbidden module, and none in `renderer/` imports a Shell module; every relative import in the package points to a file in the package.
 - [ ] **Step 2:** Write the scenario: build the package, install it with `gnome-extensions install`, enable it, and check with `compare.js` that the desktop shows the map on each of the five layouts of `layouts.sh`. After `gnome-extensions disable`: the screenshot is the wallpaper, no actor has the name, no helper runs, no `frame-*` file exists, and `BackgroundManager.prototype._createBackgroundActor` is the original function. Do this 20 times and compare the number of actors. After that, emit `monitors-changed`: no helper starts. The Shell log has no JavaScript error from the extension. The dump of `org.gnome.desktop.background` is the same before, during, and after.
-- [ ] **Step 3:** Run it on `fedora44`. Expected: it fails.
-- [ ] **Step 4:** Implement. `St.ImageContent.set_bytes` takes a Cogl context as its first argument from GNOME 48 on (`set_bytes.length` is 6, and 5 before). Map a file once for each path, until `dropMaps()`. Check the size first. One picture is one `St.ImageContent`, shared by all its monitors.
-- [ ] **Step 5:** Run it on all six images, at most three at the same time. Expected: pass. Commit.
+- [ ] **Step 3:** Add to the scenario, with the scripted helper:
+  - A picture message with a file that is one byte too short: the Shell does not map or upload it, kills the helper, and still runs. The same for a file that is one byte too long.
+  - 100 picture messages and `{}`: a spy on `Gio.Settings`, `Meta.Background`, and `BackgroundManager.prototype._createBackgroundActor` in the Shell counts no new object.
+- [ ] **Step 4:** Run it on `fedora44`. Expected: it fails.
+- [ ] **Step 5:** Implement. `St.ImageContent.set_bytes` takes a Cogl context as its first argument from GNOME 48 on (`set_bytes.length` is 6, and 5 before). Map a file once for each path, until `dropMaps()`. Check the size first. One picture is one `St.ImageContent`, shared by all its monitors.
+- [ ] **Step 6:** Run it on all six images, at most three at the same time. Expected: pass. Commit.
 
 ### Task 7: Overview corners, monitor changes, and memory purge
 
@@ -158,7 +163,7 @@
 **Interfaces:**
 - Produces: `addCorners(actor, backgroundContent)`: an effect that follows `rounded-clip-radius` and the clip bounds of the content, and is off at radius 0.
 
-- [ ] **Step 1:** Add to the scenario: in the overview, the four corner pixels of the workspace show the overview color and the center shows the map; the map has the size of the workspace; after a layout change through `ApplyMonitorsConfig`, each monitor shows its map within 5 s; layout A, then B, then A again shows new pictures on A (the helper deleted the first files of A); a layout with scale 1.25 shows the map; an emitted `gl-video-memory-purged` (GNOME 46 to 50) and an emitted resume signal of the login manager give new pictures; the workspace switch animation has a map actor for each wallpaper actor; the session mode `unlock-dialog` removes the map, and the mode after it brings the map back.
+- [ ] **Step 1:** Add to the scenario: in the overview, the four corner pixels of the workspace show the overview color and the center shows the map; the map has the size of the workspace; after a layout change through `ApplyMonitorsConfig`, each monitor shows its map within 5 s; layout A, then B, then A again shows new pictures on A (the helper deleted the first files of A); a layout with scale 1.25 shows the map; with the scripted helper, a picture for a monitor that is gone still gets `shown`, then `redraw` arrives, and the picture for the new monitor shows; an emitted `gl-video-memory-purged` (GNOME 46 to 50) and an emitted resume signal of the login manager give new pictures; the workspace switch animation has a map actor for each wallpaper actor; the session mode `unlock-dialog` removes the map, and the mode after it brings the map back.
 - [ ] **Step 2:** Run it. Expected: it fails at the corners. Implement: `Shell.GLSLEffect` if it exists, `Clutter.ShaderEffect` with `vfunc_get_static_snippet` if not.
 - [ ] **Step 3:** Run it on all six images. Commit.
 
@@ -170,7 +175,7 @@
 
 **Interfaces:**
 - Produces: `extension/bannerText.js`: `LINES`, without an import, because plain `gjs` has no `St`. `extension/banner.js`: `createBanner(monitor, scaleFactor) -> St.Widget`. `MapLayer.setBanner(visible)`.
-- For tests, `extension.js` reads the silence limit from `GNOME_TEST_SILENCE_MS` only if `global.context.unsafe_mode` is true.
+- For tests, `extension.js` reads the silence limit from `GNOME_TEST_SILENCE_MS` only if `global.context.unsafe_mode` is true, and gives it to `Renderer` as `silenceMs`.
 
 - [ ] **Step 1:** Unit test: the texts, fonts, and colors in `bannerText.js` are equal to those in `updater/banner.js`.
 - [ ] **Step 2:** Scenario: kill the helper, and the map comes back; stop it with SIGSTOP, and the banner comes, then the map; stop it with SIGSTOP and disable the extension, and no process and no pixel file stays; with two monitors of different sizes, the banner stays on both until `{}`; put a broken `gjs` first in `PATH`, and the banner comes; fill the runtime folder (a small tmpfs that the scenario mounts) and change the monitor size, and the banner comes, because a write over an existing file still works on a full RAM disk; remove the cause, and the map comes. In the overview, the banner is inside the workspace.
