@@ -154,7 +154,14 @@ export class Renderer {
         // The last step, because onSilent can call stop().
         if (!this._isSilent && this._rules.silent(now)) {
             this._isSilent = true;
-            this._onSilent();
+            try {
+                this._onSilent();
+            } catch (e) {
+                // No banner came. The error ends the check timer, and the first check after
+                // the guard tries again.
+                this._isSilent = false;
+                throw e;
+            }
         }
     }
 

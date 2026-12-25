@@ -300,16 +300,19 @@ test('a lost check timer comes back, and a helper that hangs dies', () =>
         await until(() => t.count('onStopped') === 1, 'the kill');
     }));
 
-test('an error in onSilent does not stop the restart', () =>
+test('an error in onSilent does not stop the restart, and onSilent runs again until it works', () =>
     withRenderer('receiveAll();', async t => {
         await until(() => t.pids().length === 1, 'the helper');
         t.now = 90000;
         await until(() => t.count('onStopped') === 1, 'the kill');
-        assertDeepEqual(t.events, ['onSilent', 'onStopped']);
+        await until(() => t.count('onSilent') === 3, 'onSilent without an error');
         t.now = 95000;
         await until(() => t.pids().length === 2, 'the new helper');
-    }, {onSilent: () => {
-        throw new Error('test');
+        // More time than the guard needs.
+        await sleep(700);
+        assertEqual(t.count('onSilent'), 3);
+    }, {onSilent: t => {
+        if (t.count('onSilent') < 3) throw new Error('test');
     }}));
 
 test('stop() after a lost check timer leaves no timer', () =>
