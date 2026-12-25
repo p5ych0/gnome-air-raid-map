@@ -146,8 +146,9 @@ updater does the same as before.
 5. It writes the pixels to a file in RAM and sends a message to the Shell.
 6. At `redraw` from the Shell, it reads the monitor layout, draws all pictures
    again at once, and then polls (at most one poll every 5 s).
-7. Valid boundaries stay in memory. It checks them again one hour after the
-   last good check. Without valid boundaries, it tries again at each poll.
+7. Valid boundaries stay in memory. It loads them again after one hour. If that
+   fails, the old ones stay in use. Without valid boundaries, it tries again at
+   each poll.
 
 If the helper cannot draw a picture or cannot write it, it stops with an
 error. So a helper that sends `{}` delivered every current picture.
@@ -211,7 +212,9 @@ closed standard input, deletes its files, and stops.
 - The file name has the size, the scale, and the process number. A file never
   changes its size: a cut file under a memory map would stop the Shell.
 - The Shell maps the file into memory once and uses that map for each update.
-  So an update makes no garbage in the Shell.
+  So an update makes no garbage in the Shell. It forgets all maps after a
+  monitor change and after a helper stopped, because the helper can then delete
+  a file and make a new one with the same name.
 - The helper names a file in a message only after it wrote every byte. A file
   with a hole on a full RAM disk would also stop the Shell. If a write fails,
   the helper deletes the file and stops with an error.
