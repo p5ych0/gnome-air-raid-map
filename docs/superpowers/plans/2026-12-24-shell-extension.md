@@ -188,9 +188,9 @@
 - Modify: `tests/leak/soak.sh`, `tests/leak/summarize.js`, `tests/gnome/scenarios/soak.sh`, `tests/gnome/soak-sampler.sh`, `tests/unit/test-summarize.js`, `tests/unit/test-soak.js`
 
 **Interfaces:**
-- Produces: the role `extension` in `soak.sh`, with `helper.tsv` (one row each minute: `epoch`, `elapsed_s`, `helper_pid`, `helper_pss_kb`, `helper_cpu_s`, `helper_pss_anon_kb`, `helper_pss_shmem_kb`, `poll_age_s`, `feed_error`, `runtime_kb`), the column `covered` in `gc.tsv`, and the checks of spec section 7 in `summarize.js`.
+- Produces: the role `extension` in `soak.sh`, with `helper.tsv` (one row each minute: `epoch`, `elapsed_s`, `helper_pid`, `helper_pss_kb`, `helper_cpu_s`, `helper_pss_anon_kb`, `helper_pss_shmem_kb`, `poll_age_s`, `feed_error`, `runtime_kb`, `helper_swap_pss_kb`), the column `covered` in `gc.tsv`, and the checks of spec section 7 in `summarize.js`.
 
-- [ ] **Step 1:** Unit tests with made-up sample folders: a helper passes if its largest anonymous + shmem PSS in the second half is at most 8,100 KB more than in the first half, and fails at 8,101 KB; a restart of the helper gives a REVIEW line; each journal warning of the extension gives a REVIEW line; more than 1 % of one core for the Shell service and the helper, above the control, fails; the plateau rule of check 5 applies to the role `extension`.
+- [ ] **Step 1:** Unit tests with made-up sample folders: a helper passes if its largest anonymous + shmem PSS + `SwapPss` in the second half is at most 8,100 KB more than in the first half, and fails at 8,101 KB; a restart of the helper gives a REVIEW line; each journal warning of the extension gives a REVIEW line; more than 1 % of one core for the Shell service and the helper, above the control, fails; the plateau rule of check 5 applies to the role `extension`.
 - [ ] **Step 2:** Implement. Run a soak of 20 minutes for the roles `extension` and `control`. Expected: the summary reads all files.
 - [ ] **Step 3:** Commit. Start the 24-hour run after the merge.
 

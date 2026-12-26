@@ -301,7 +301,7 @@ checkpoint() {
     text=$(printf "%dh%02dm elapsed" $((elapsed / 3600)) $((elapsed / 60 % 60)))
     for role in "${ROLES[@]}"; do
         line=$(last_line "$(out_of "$role")/samples.tsv")
-        text+="; $role: shell PSS $(cut -f4 <<< "$line") KB (anon $(cut -f5 <<< "$line")), CPU $(cut -f8 <<< "$line") s"
+        text+="; $role: shell PSS $(cut -f4 <<< "$line") KB (anon $(cut -f5 <<< "$line"), swap $(cut -f15 <<< "$line")), CPU $(cut -f8 <<< "$line") s"
     done
     for role in "${UPDATER_ROLES[@]}"; do
         runs=$(grep -c $'\tgnome-air-raid-map.service\t' "$(out_of "$role")/runs.tsv" 2> /dev/null || true)

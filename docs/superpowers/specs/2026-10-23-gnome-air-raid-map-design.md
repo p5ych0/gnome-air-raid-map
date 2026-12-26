@@ -493,7 +493,8 @@ Checks:
    hour, a probe makes three garbage collections in `gnome-shell`. A
    `WeakRef` proves that each collection ran. Then the probe calls
    `malloc_trim(0)` in `gnome-shell`. 5 s later, it records the anonymous
-   PSS: the post-trim value. Pass:
+   PSS + `SwapPss`: the post-trim value. The PSS does not count the pages in
+   swap. Pass:
    - The plateau rule: take the largest post-trim value in the second half
      of the run minus the largest value in the first half. Subtract the same
      difference of the control. The result is 2 units (16,200 KB) or less.

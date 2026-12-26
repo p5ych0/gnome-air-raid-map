@@ -211,7 +211,9 @@ third GC, and after the trim. The sampler still records a raw sample every
 `tests/leak/summarize.js` judges each session with the updater against the
 control:
 
-1. Use the post-trim anonymous PSS of the good probes after the warm-up. A
+1. Use the post-trim anonymous PSS + `SwapPss` of the good probes after the
+   warm-up. (`SwapPss` since 2026-12-26: the PSS does not count the pages in
+   swap. The soaks of this record did not record the swap.) A
    good probe has three proven GC passes, a trim that ran, and no updater
    overlap.
 2. Split the soak into two halves of equal time.
@@ -225,6 +227,8 @@ Other parts of check 5:
 - A probe fails the data check if it has fewer than three proven GC
   passes, if it has no good trim, or if an updater run overlapped each of
   its 3 tries. The summary lists the reason, and the sample does not count.
+- A sample or a probe step without the value of the swap also fails the data
+  check. A run of an older sampler has no such values; the summary says so.
 - The probes must cover the soak: a probe every interval, with 720 s of
   lateness allowed (3 tries of 240 s) and 720 s at the end. The summary
   fails the data check, with the reason, if the probes do not cover it.

@@ -33,7 +33,7 @@
 //   succeed is listed with a REVIEW line: its cause must be known (spec 7.4, check
 //   4). REVIEW does not change the exit status.
 //   gnome-shell (spec 7.4, check 5): shell in both containers for the whole soak;
-//   the live memory, which is the anonymous PSS 5 s after the malloc_trim(0) of each
+//   the live memory, which is the anonymous PSS + SwapPss 5 s after the malloc_trim(0) of each
 //   good probe after the warm-up: the largest value in the second half of the soak
 //   minus the largest value in the first half, minus the same rise of the control, is
 //   at most 2 units (16,200 KB; one unit is one 1920x1080 RGBA picture buffer); the
@@ -48,11 +48,14 @@
 //   counts it. Also helper.tsv, gc.tsv and shell-journal.txt: the values of the helper are
 //   known all over the soak (no gap above 150 s); the last poll is at most 90 s old in each
 //   sample; the largest value in the second half is at most 8,100 KB more than in the first
-//   half, for the anonymous + shmem PSS and for the runtime folder; each GC probe found a map
-//   on every wallpaper actor; the journal is complete. REVIEW lines: a restart of the helper,
+//   half, for the anonymous + shmem PSS + SwapPss and for the runtime folder; each GC probe
+//   found a map on every wallpaper actor; the journal is complete. REVIEW lines: a restart of the helper,
 //   samples without a helper, with more than one, or with an error in a feed, each different journal message of
 //   the extension or its helper, each different message of the Shell during the soak that the
 //   control does not have or has much less, and data that did not come from NEPTUN.
+//   Swap (any role): the PSS does not count a page in swap, so each memory verdict adds the
+//   SwapPss. It does not count shmem pages in swap. A sample or a step of a probe without it is missing data, and fails. A folder of
+//   an older sampler has no such column: a REVIEW line, and the verdicts without the swap.
 //
 // Exit status: 0 if every check passes, 1 if a check fails, 2 for a usage error.
 import GLib from 'gi://GLib';
@@ -166,7 +169,7 @@ const LIVE_LIMIT_UNITS = 2;     // the added rise of the live memory
 
 // The extension (2026-12-24-shell-extension-design.md, section 7).
 const MAX_POLL_AGE_S = 90;      // the helper polls every 30 s
-const HELPER_LIMIT_KB = 8100;   // the rise of the largest anonymous PSS of the helper
+const HELPER_LIMIT_KB = 8100;   // the rise of the largest memory of the helper
 
 // Why a GC probe gives no good sample of the live memory, or null for a good probe.
 function probeProblem(g) {
@@ -211,12 +214,18 @@ function loadRole(dir, name) {
     } catch (e) {
         // An older soak has no soak-info.txt.
     }
+    // The swap column of each kind of sample; an older sampler has none.
+    const hasSwap = all.length > 0 && 'shell_swap_pss_kb' in all[0];
+    for (const g of gc) {
+        g.swap_kb = hasSwap ? g.swap_trim_kb : 0;
+        g.live_kb = typeof g.anon_trim_kb === 'number' && typeof g.swap_kb === 'number' ? g.anon_trim_kb + g.swap_kb : NaN;
+    }
     const label = /^label mode: (.*)$/m.exec(info);
     // The first line of soak-info.txt: "role <role>, <n> s, GC probe every <n> s, start ...".
     const interval = /GC probe every (\d+) s/.exec(info);
     const source = /^data source: (.*)$/m.exec(info);
     return {
-        name, dir, all, gc, runs, label: label ? label[1] : null, samples: all,
+        name, dir, all, gc, runs, hasSwap, label: label ? label[1] : null, samples: all,
         source: source ? source[1] : null,
         gcInterval: interval ? Number(interval[1]) : DEFAULT_GC_INTERVAL_S,
     };
@@ -225,10 +234,10 @@ function loadRole(dir, name) {
 // The largest live value in each half of the soak (the halves split at mid), and the rise
 // from the first half to the second.
 function liveRise(probes, mid) {
-    const largest = list => (list.length ? maxBy(list, g => g.anon_trim_kb) : null);
+    const largest = list => (list.length ? maxBy(list, g => g.live_kb) : null);
     const first = largest(probes.filter(g => g.elapsed_s < mid));
     const second = largest(probes.filter(g => g.elapsed_s >= mid));
-    return {first, second, rise: first && second ? second.anon_trim_kb - first.anon_trim_kb : NaN};
+    return {first, second, rise: first && second ? second.live_kb - first.live_kb : NaN};
 }
 
 // The samples of one container: PSS trends after the warm-up, the one-GC trends, the live
@@ -265,7 +274,8 @@ function shellSummary(role, warmup) {
         `samples without gnome-shell: ${samples.length - alive.length}`);
     print(`  gnome-shell PSS KB: first ${first.shell_pss_kb}, last ${last.shell_pss_kb}, ` +
         `min ${Math.min(...alive.map(s => s.shell_pss_kb))}, max ${Math.max(...alive.map(s => s.shell_pss_kb))}; ` +
-        `anonymous part: first ${first.shell_pss_anon_kb}, last ${last.shell_pss_anon_kb}`);
+        `anonymous part: first ${first.shell_pss_anon_kb}, last ${last.shell_pss_anon_kb}; ` +
+        `swap: first ${first.shell_swap_pss_kb ?? 'n/a'}, last ${last.shell_swap_pss_kb ?? 'n/a'}`);
     print(`  raw trend after ${hms(warmup)} warm-up (${use.length} samples): PSS ${fixed(result.pss.slope)} KB/h, ` +
         `anonymous ${fixed(result.anon.slope)} KB/h, all processes of the shell service ${fixed(result.group.slope)} KB/h`);
     print(`  GC probes: ${result.gcProbes}, good ${role.gc.filter(g => probeProblem(g) === null).length}; ` +
@@ -276,7 +286,8 @@ function shellSummary(role, warmup) {
         print(`    probe at ${hms(g.elapsed_s)}: GC passes ${value(g.gc_passes)} (${g.collected}); ` +
             `malloc_trim ${value(g.trim)}${g.trim_detail ? ` (${g.trim_detail})` : ''}; anonymous PSS KB: ` +
             `before ${value(g.anon_before_kb)}, after 1 GC ${value(oneGc(g, 'anon'))}, ` +
-            `after ${GC_PASSES} GCs ${value(g.anon_gc3_kb)}, after the trim ${value(g.anon_trim_kb)}`);
+            `after ${GC_PASSES} GCs ${value(g.anon_gc3_kb)}, after the trim ${value(g.anon_trim_kb)} ` +
+            `and swap ${value(g.swap_trim_kb)}`);
     }
     print(`  CPU: gnome-shell ${fixed(result.cpu.used)} s (${fixed(result.cpu.share, 3)} % of one core), ` +
         `shell service with its children ${fixed(result.groupCpu.used)} s (${fixed(result.groupCpu.share, 3)} %)`);
@@ -312,6 +323,14 @@ function dataChecks(role, expect) {
         `data: ${role.name}: no gap between samples above ${MAX_SAMPLE_GAP_S} s (largest ${gap} s)`);
     if (expect !== null)
         verdict(duration >= expect - EXPECT_SLACK_S, `data: ${role.name}: the samples cover the expected ${expect} s (${duration} s)`);
+    if (role.hasSwap) {
+        const keys = ['before', 'gc1', 'gc3', 'trim'].map(step => `swap_${step}_kb`);
+        const blank = role.all.filter(s => s.shell_pid !== 0 && typeof s.shell_swap_pss_kb !== 'number').length +
+            role.gc.filter(g => !keys.every(key => typeof g[key] === 'number')).length;
+        verdict(blank === 0, `data: ${role.name}: the swap of gnome-shell is known in each sample and probe (${blank} without it)`);
+    } else {
+        print(`REVIEW: ${role.name}: swap is not known (an older sampler): a page in swap is missing from the memory verdicts`);
+    }
     // A failed trim never counts as a good sample of the live memory.
     const bad = role.gc.map(g => [g, probeProblem(g)]).filter(([, problem]) => problem !== null);
     for (const [g, problem] of bad)
@@ -461,8 +480,9 @@ function extensionChecks(role, control) {
     const isNumber = value => typeof value === 'number';
     // The values of the process, and those of its files. Only the error of a feed can be
     // missing, in a sample without a helper.
-    const good = here.filter(r => r.helper_pss_kb > 0 && r.helper_pss_anon_kb > 0 && isNumber(r.helper_pss_shmem_kb) &&
-        isNumber(r.helper_cpu_s));
+    const good = here.filter(r => r.helper_pss_kb > 0 && isNumber(r.helper_pss_anon_kb) && isNumber(r.helper_pss_shmem_kb) &&
+        isNumber(r.helper_cpu_s) && (!role.hasSwap || isNumber(r.helper_swap_pss_kb)) &&
+        r.helper_pss_anon_kb + (role.hasSwap ? r.helper_swap_pss_kb : 0) > 0);
     const unreadable = here.length - good.length +
         rows.filter(r => !(Number.isInteger(r.helper_pid) && r.helper_pid >= 0) ||
             ![r.poll_age_s, r.runtime_kb].every(isNumber) || (r.helper_pid !== 0 && !isNumber(r.feed_error))).length;
@@ -491,20 +511,21 @@ function extensionChecks(role, control) {
         print(`REVIEW: ${name}: no helper in ${away.length} samples (first at ${hms(away[0].elapsed_s)}, ` +
             `last at ${hms(away[away.length - 1].elapsed_s)}); it needs a known cause`);
 
-    // A leak is in the anonymous or in the shmem part. The whole PSS also changes when another
-    // container of the same image starts or stops.
+    // A leak is in the anonymous or in the shmem part, or in swap. The whole PSS also changes
+    // when another container of the same image starts or stops.
     // Helpers that run at the same time count together.
     const samples = [...new Set(good.map(r => r.epoch))].map(epoch => {
         const list = good.filter(r => r.epoch === epoch);
         const sum = key => list.reduce((total, r) => total + r[key], 0);
         return {elapsed_s: list[0].elapsed_s, helpers: list.length, pss: sum('helper_pss_kb'),
-            anon: sum('helper_pss_anon_kb'), shmem: sum('helper_pss_shmem_kb'), runtime_kb: list[0].runtime_kb};
+            anon: sum('helper_pss_anon_kb'), shmem: sum('helper_pss_shmem_kb'),
+            swap: role.hasSwap ? sum('helper_swap_pss_kb') : 0, runtime_kb: list[0].runtime_kb};
     });
     const several = samples.filter(r => r.helpers > 1);
     if (several.length)
         print(`REVIEW: ${name}: more than one helper in ${several.length} samples (first at ${hms(several[0].elapsed_s)}, ` +
             `last at ${hms(several[several.length - 1].elapsed_s)}); it needs a known cause`);
-    const own = r => r.anon + r.shmem;
+    const own = r => r.anon + r.shmem + r.swap;
     const halvesOf = list => [r => r.elapsed_s < role.cut / 2, r => r.elapsed_s >= role.cut / 2]
         .map(isIn => list.filter(r => r.elapsed_s <= role.cut && isIn(r)));
     const most = (list, value) => Math.max(...list.map(value));
@@ -517,14 +538,14 @@ function extensionChecks(role, control) {
     };
     for (const [i, half] of halvesOf(samples).entries()) {
         if (half.length === 0) continue;
-        print(`  ${i ? 'second' : 'first'} half: ${half.length} samples; largest PSS KB: anonymous + shmem ${most(half, own)}, ` +
-            `anonymous ${most(half, r => r.anon)}, shmem ${most(half, r => r.shmem)}, ` +
-            `whole ${most(half, r => r.pss)} (not judged); runtime folder ${most(half, r => r.runtime_kb)} KB`);
+        print(`  ${i ? 'second' : 'first'} half: ${half.length} samples; largest KB: anonymous + shmem + swap ${most(half, own)}, ` +
+            `anonymous ${most(half, r => r.anon)}, shmem ${most(half, r => r.shmem)}, swap ${role.hasSwap ? most(half, r => r.swap) : 'not known'}, ` +
+            `whole PSS ${most(half, r => r.pss)} (not judged); runtime folder ${most(half, r => r.runtime_kb)} KB`);
     }
     // The largest CPU time of each process counts from its start.
     const cpu = pids.reduce((sum, pid) => sum + Math.max(0, ...good.filter(r => r.helper_pid === pid).map(r => r.helper_cpu_s)), 0);
     print(`  CPU time of the helper: ${fixed(cpu)} s (it is a part of the Shell service below)`);
-    judge(samples, own, 'the largest anonymous + shmem PSS of the helper');
+    judge(samples, own, 'the largest anonymous + shmem + swap PSS of the helper');
     judge(rows, r => r.runtime_kb, 'the largest size of the runtime folder');
 
     const journal = readJournal(file(role.dir, 'shell-journal.txt'));
@@ -569,11 +590,11 @@ function shellChecks(updater, control, span) {
         print(`  ${label}: trend ${fixed(trend)} KB/h, growth ${fixed(trend * hours(span))} KB (not judged)`);
     }
     const limit = LIVE_LIMIT_UNITS * UNIT_KB;
-    print(`  live memory: anonymous PSS after ${GC_PASSES} proven GC passes and malloc_trim(0) ` +
+    print(`  live memory: anonymous PSS + swap after ${GC_PASSES} proven GC passes and malloc_trim(0) ` +
         `(1 unit = ${UNIT_KB} KB):`);
     for (const shell of [updater, control]) {
         const {first, second, rise} = shell.live;
-        const at = g => (g ? `${g.anon_trim_kb} KB (at ${hms(g.elapsed_s)})` : 'no good probe');
+        const at = g => (g ? `${g.live_kb} KB (swap ${g.swap_trim_kb ?? 'not known'}, at ${hms(g.elapsed_s)})` : 'no good probe');
         print(`    ${shell.name}: ${shell.liveProbes} good probes; largest value in the first half ${at(first)}, ` +
             `in the second half ${at(second)}; rise ${fixed(rise, 0)} KB`);
     }
