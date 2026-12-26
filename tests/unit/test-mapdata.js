@@ -43,6 +43,22 @@ for (const row of [
     });
 }
 
+test('a renamed raion uses the boundary with its old name', () => {
+    const raions = geometry('червоноградський'), oblasts = geometry('test');
+    const alerts = parseSnapshot({raions: [{key: 'шептицький', level: 'yellow'}], oblasts: []}, oblasts, raions);
+    assertDeepEqual(alerts, {raions: {'@червоноградський': 'yellow'}, oblasts: {}, count: 1});
+    // Both names in one response are one raion, and red wins.
+    const both = parseSnapshot({raions: [{key: 'шептицький'}, {key: 'червоноградський', level: 'yellow'}], oblasts: []},
+        oblasts, raions);
+    assertDeepEqual(both, {raions: {'@червоноградський': 'red'}, oblasts: {}, count: 1});
+    // New boundary files have the new name.
+    const renamed = parseSnapshot({raions: [{key: 'шептицький'}], oblasts: []}, oblasts, geometry('шептицький'));
+    assertDeepEqual(renamed.raions, {'@шептицький': 'red'});
+    // Neither name is in the boundaries, or the name is not one of a raion.
+    assertThrows(() => parseSnapshot({raions: [{key: 'шептицький'}], oblasts: []}, oblasts, oblasts));
+    assertThrows(() => parseSnapshot({raions: [], oblasts: [{key: 'шептицький'}]}, raions, raions));
+});
+
 test('staleDataIsNeverPresentedAsCurrent', () => {
     assertTrue(isStale(0, 100000, false));
     assertTrue(!isStale(1000, 30000, false));
