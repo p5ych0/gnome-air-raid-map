@@ -53,11 +53,11 @@ test('a run that the time limit of run-many.sh stopped (exit 124) fails the exit
 // The columns of tests/gnome/soak-sampler.sh.
 const SAMPLE_COLUMNS = ['epoch', 'elapsed_s', 'shell_pid', 'shell_pss_kb', 'shell_pss_anon_kb', 'shell_pss_shmem_kb',
     'shell_rss_kb', 'shell_cpu_s', 'group_pss_kb', 'group_mem_bytes', 'group_cpu_us', 'journal_lines',
-    'shell_journal_lines', 'metadata_write_bytes'];
+    'shell_journal_lines', 'metadata_write_bytes', 'shell_swap_pss_kb'];
 // A GC probe: three proven GC passes, then malloc_trim(0). The four samples are before the
 // probe, after the first GC pass, after the third, and 5 s after the trim.
 const GC_COLUMNS = ['epoch', 'elapsed_s', 'shell_pid', 'collected', 'gc_passes', 'trim', 'trim_detail',
-    ...['before', 'gc1', 'gc3', 'trim'].flatMap(when => ['pss', 'anon', 'shmem', 'rss'].map(kind => `${kind}_${when}_kb`)),
+    ...['before', 'gc1', 'gc3', 'trim'].flatMap(when => ['pss', 'anon', 'shmem', 'rss', 'swap'].map(kind => `${kind}_${when}_kb`)),
     'end_epoch'];
 const RUN_COLUMNS = ['start_epoch', 'unit', 'invocation', 'result', 'status', 'seconds', 'peak_bytes',
     'swap_peak_bytes', 'cpu_ns'];
@@ -76,6 +76,7 @@ const UNIT = 8100;
 // raw: KB added to the raw samples and to the pre-trim samples of the probes, a function of
 // the time in seconds.
 // live: the post-trim anonymous PSS of each probe above its base, in units (an array of 7).
+// swap: the SwapPss of gnome-shell at each probe, in units (an array of 7).
 // probes: fields that replace the values of a good probe, by probe index.
 // journalLines: the number of lines of shell-journal.txt ('': the read failed).
 // peakGrowth: the growth of MemoryPeak from the first to the last run, as a share.
@@ -87,12 +88,12 @@ function soakFiles({control = {}, updater = {}, peakGrowth = 0.005, hours = 4, p
         updater: {shellCpu: 0.023, groupCpu: 0.029, ...updater},
     };
     for (const [role, options] of Object.entries(roles)) {
-        const {raw = () => 0, live = [], probes: replaced = {}, journalLines = 0} = options;
+        const {raw = () => 0, live = [], swap = [], probes: replaced = {}, journalLines = 0} = options;
         const samples = [], probes = [], runs = [];
         for (let t = 0; t <= seconds; t += 60) {
             samples.push([start + t, t, 4242, 200000 + raw(t), 100000 + raw(t), 5000, 300000,
                 (options.shellCpu * t).toFixed(2), 250000 + raw(t), 400000000, Math.round(options.groupCpu * t * 1e6),
-                0, journalLines, '']);
+                0, journalLines, '', 0]);
         }
         const times = probeTimes ?? Array.from({length: seconds / 1800 - 1}, (_, i) => 1800 * (i + 1));
         for (const [i, t] of times.entries()) {
@@ -100,10 +101,10 @@ function soakFiles({control = {}, updater = {}, peakGrowth = 0.005, hours = 4, p
                 ...replaced[i]};
             const anon = 80000 + (live[i] ?? 0) * UNIT;
             probes.push([start + t, t, 4242, probe.collected, probe.gc_passes, probe.trim, probe.trim_detail,
-                200000 + raw(t), 100000 + raw(t), 5000, 300000,
-                190000 + raw(t), 95000 + raw(t), 5000, 290000,
-                189000 + raw(t), 94000 + raw(t), 5000, 289000,
-                anon + 90000, anon, 5000, anon + 180000, start + t + 20]);
+                200000 + raw(t), 100000 + raw(t), 5000, 300000, 0,
+                190000 + raw(t), 95000 + raw(t), 5000, 290000, 0,
+                189000 + raw(t), 94000 + raw(t), 5000, 289000, 0,
+                anon + 90000, anon, 5000, anon + 180000, (swap[i] ?? 0) * UNIT, start + t + 20]);
         }
         for (let t = first; role === 'updater' && t <= last; t += 30) {
             runs.push([start + t, 'gnome-air-raid-map.service', `run-${t}`, 'success', 0, '0.400',
@@ -261,7 +262,7 @@ test('the probe interval comes from soak-info.txt, and is 3600 s without it', ()
 
 // The role "extension" against the control, over 4 hours. The first half ends at 7185 s.
 const HELPER_COLUMNS = ['epoch', 'elapsed_s', 'helper_pid', 'helper_pss_kb', 'helper_cpu_s', 'helper_pss_anon_kb',
-    'helper_pss_shmem_kb', 'poll_age_s', 'feed_error', 'runtime_kb'];
+    'helper_pss_shmem_kb', 'poll_age_s', 'feed_error', 'runtime_kb', 'helper_swap_pss_kb'];
 const START = 1793000000;
 const journalLine = (t, message, source = 'gnome-shell[4242]') =>
     `${GLib.DateTime.new_from_unix_utc(START + t).format('%FT%T')}.000000+0000 host ${source}: ${message}\n`;
@@ -270,16 +271,17 @@ const SHELL_LINE = journalLine(-9, 'Running GNOME Shell');
 // extension, control: options of the roles of soakFiles. helper(t): the fields of the row of
 // helper.tsv at that time that are not as in a good soak, an array for more than one row, or null for no row. covered: the
 // last column of gc.tsv, for each probe. journal, controlJournal: more lines of
-// shell-journal.txt. replace: other files, or null for no file.
+// shell-journal.txt. replace: other files, or null for no file. edit(text):
+// changes the text of each file.
 function extensionSoak({extension = {}, control = {}, helper = () => ({}), covered = () => 'true', journal = '',
-    controlJournal = '', source = 'NEPTUN', replace = {}} = {}, args = []) {
+    controlJournal = '', source = 'NEPTUN', replace = {}, edit = null} = {}, args = []) {
     const text = SHELL_LINE + journal;
     const all = soakFiles({control, updater: {journalLines: text.split('\n').length - 1, ...extension}});
     const files = Object.fromEntries(Object.entries(all).map(([name, value]) => [name.replace('updater/', 'extension/'), value]));
     const rows = [];
     for (let t = 0; t <= 4 * 3600; t += 60) {
         for (const row of [helper(t)].flat().filter(r => r)) rows.push([START + t, t, row.pid ?? 777, row.pss ?? 60000, row.cpu ?? (0.005 * t).toFixed(2),
-            row.anon ?? 30000, row.shmem ?? 5000, row.age ?? 10, row.error ?? 0, row.runtime ?? 6100]);
+            row.anon ?? 30000, row.shmem ?? 5000, row.age ?? 10, row.error ?? 0, row.runtime ?? 6100, row.swap ?? 0]);
     }
     const [header, ...probes] = files['extension/gc.tsv'].trimEnd().split('\n');
     files['extension/gc.tsv'] = [`${header}\tcovered`, ...probes.map((line, i) => `${line}\t${covered(i)}`), ''].join('\n');
@@ -290,17 +292,18 @@ function extensionSoak({extension = {}, control = {}, helper = () => ({}), cover
         'control/shell-journal.txt': SHELL_LINE + controlJournal,
         'extension/soak-info.txt': `role extension, 14400 s, GC probe every 1800 s, start x\ndata source: ${source}\n`,
     }, replace);
+    if (edit) for (const name of Object.keys(files)) files[name] = edit(files[name]);
     for (const name of Object.keys(files)) if (files[name] === null) delete files[name];
     return summarize(files, ['--soak', ...args, '@']);
 }
 const reviews = result => result.lines.filter(line => line.startsWith('REVIEW: '));
 const failures = result => result.lines.filter(line => line.startsWith('FAIL: '));
 
-const HELPER_MEMORY = 'extension: the largest anonymous + shmem PSS of the helper';
+const HELPER_MEMORY = 'extension: the largest anonymous + shmem + swap PSS of the helper';
 const RUNTIME = 'extension: the largest size of the runtime folder';
 const POLLED = 'extension: the helper polled at most 90 s before each sample';
 const COVERED = 'extension: every wallpaper actor shows a map at each GC probe';
-const NO_HELPER = {pid: 0, pss: '', cpu: '', anon: '', shmem: ''};
+const NO_HELPER = {pid: 0, pss: '', cpu: '', anon: '', shmem: '', swap: ''};
 const HELPER_DATA = 'data: extension: helper.tsv';
 const JOURNAL_DATA = 'data: extension: shell-journal.txt';
 const EXTENSION_CPU = 'extension: gnome-shell: the extension adds less than 1 % of one core';
@@ -326,7 +329,7 @@ test('extension: the largest anonymous + shmem PSS of the helper can rise 8,100 
     // 5,000 KB more in each part.
     const both = extensionSoak({helper: t => (t === 10800 ? {anon: 35000, shmem: 10000} : {})});
     assertEqual(verdictOf(both, HELPER_MEMORY), 'FAIL');
-    assertTrue(both.output.includes('anonymous + shmem 45000, anonymous 35000, shmem 10000, whole 60000'), both.output);
+    assertTrue(both.output.includes('anonymous + shmem + swap 45000, anonymous 35000, shmem 10000, swap 0, whole PSS 60000'), both.output);
     // The whole PSS rises when another container stops.
     const shared = extensionSoak({helper: t => ({pss: t < 7200 ? 60000 : 80000})});
     assertEqual(verdictOf(shared, HELPER_MEMORY), 'PASS');
@@ -408,6 +411,7 @@ test('extension: missing or damaged helper data fails', () => {
         'a PSS that is not readable': {helper: t => (t === 6000 ? {pss: ''} : {})},
         'an anonymous PSS that is not readable': {helper: t => (t === 6000 ? {anon: ''} : {})},
         'a shmem PSS that is not readable': {helper: t => (t === 6000 ? {shmem: ''} : {})},
+        'a swap that is not readable': {helper: t => (t === 6000 ? {swap: ''} : {})},
         'a feed error that is not known': {helper: t => (t === 6000 ? {error: ''} : {})},
         'a size of the runtime folder that is not readable': {helper: t => (t === 6000 ? {runtime: ''} : {})},
         'a blank PID': {helper: t => (t === 6000 ? {pid: ''} : {})},
@@ -415,6 +419,7 @@ test('extension: missing or damaged helper data fails', () => {
         'a PID that is not a whole number': {helper: t => (t === 6000 ? {pid: 7.5} : {})},
         'a blank PID without values': {helper: t => (t === 6000 ? {...NO_HELPER, pid: ''} : {})},
         'a PSS of 0': {helper: t => (t === 6000 ? {pss: 0} : {})},
+        'no anonymous page in RAM or in swap': {helper: t => (t === 6000 ? {anon: 0} : {})},
         'a CPU time that is not readable': {helper: t => (t === 6000 ? {cpu: ''} : {})},
     };
     for (const [name, options] of Object.entries(cases)) {
@@ -538,6 +543,76 @@ test('extension: the plateau rule of check 5 applies', () => {
     assertEqual(climb.status, 1, 'exit status');
     // The free memory of the Shell before a garbage collection is not judged.
     assertEqual(extensionSoak({extension: {raw: t => (t > 7200 ? 200000 : 0)}}).status, 0, 'a step in the raw memory');
+});
+
+// The PSS does not count a page in swap.
+test('a leak whose pages are all in swap fails, for gnome-shell and for the helper', () => {
+    const swap = [0, 1, 2, 3, 4, 5, 6];
+    const updater = soak({updater: {swap}});
+    assertEqual(verdictOf(updater, LIVE), 'FAIL');
+    assertTrue(updater.output.includes(`${80000 + 6 * UNIT} KB (swap ${6 * UNIT}, at 3h30m)`), updater.output);
+    assertEqual(verdictOf(extensionSoak({extension: {swap}}), 'extension: gnome-shell live memory'), 'FAIL');
+    const helper = extensionSoak({helper: t => ({swap: Math.round(20000 * t / 14400)})});
+    assertEqual(verdictOf(helper, HELPER_MEMORY), 'FAIL');
+});
+
+test('pages that move between swap and RAM without a rise pass', () => {
+    // 6 units are in swap in the first half. The anonymous part alone rises by 6 units.
+    const moved = {live: [-6, -6, -6, 0, 0, 0, 0], swap: [6, 6, 6, 0, 0, 0, 0]};
+    assertEqual(verdictOf(soak({updater: moved}), LIVE), 'PASS');
+    // The control: the anonymous part alone falls, which would look like a rise of the updater.
+    assertEqual(verdictOf(soak({control: {live: [0, 0, 0, -6, -6, -6, -6], swap: [0, 0, 0, 6, 6, 6, 6]}}), LIVE), 'PASS');
+    const helper = extensionSoak({helper: t => (t < 7200 ? {anon: 10000, swap: 20000} : {anon: 30000, swap: 0})});
+    assertEqual(verdictOf(helper, HELPER_MEMORY), 'PASS');
+    // All pages of the helper are in swap.
+    assertEqual(extensionSoak({helper: t => (t === 6000 ? {anon: 0, swap: 30000} : {})}).status, 0);
+});
+
+// Changes the swap columns of a table, but not those of runs.tsv: change(values, index).
+const editSwap = change => text => {
+    if (!text?.startsWith('# epoch')) return text;
+    const indexes = text.split('\n')[0].slice(2).split('\t').flatMap((name, i) => (name.includes('swap_') ? [i] : [])).reverse();
+    return text.split('\n').map(line => {
+        const values = line.split('\t');
+        if (values.length > 1) for (const i of indexes) change(values, i);
+        return values.join('\t');
+    }).join('\n');
+};
+
+test('a folder of an older sampler gives a REVIEW line for the swap, and the old verdicts', () => {
+    const edit = editSwap((values, i) => values.splice(i, 1));
+    const good = extensionSoak({edit});
+    assertEqual(failures(good).length, 0, `FAIL lines in:\n${good.output}`);
+    assertEqual(reviews(good).filter(line => /: swap is not known/.test(line)).length, 2, `REVIEW lines in:\n${good.output}`);
+    assertEqual(good.status, 0, 'exit status');
+    assertTrue(good.output.includes('KB (swap not known, at'), good.output);
+    assertTrue(good.output.includes('swap not known, whole PSS'), good.output);
+    const climb = extensionSoak({edit, extension: {live: [0, 1, 2, 3, 4, 5, 6]}, helper: t => ({anon: t < 7200 ? 30000 : 40000})});
+    assertEqual(verdictOf(climb, 'extension: gnome-shell live memory'), 'FAIL');
+    assertEqual(verdictOf(climb, HELPER_MEMORY), 'FAIL');
+});
+
+test('swap values that are missing in a folder with the swap columns fail', () => {
+    const SWAP = 'data: updater: the swap of gnome-shell is known in each sample and probe';
+    assertEqual(verdictOf(soak(), SWAP), 'PASS');
+    // One value of samples.tsv, and one of each step of a probe.
+    for (const [name, column] of [['samples.tsv', 14], ['gc.tsv', 11], ['gc.tsv', 16], ['gc.tsv', 21], ['gc.tsv', 26]]) {
+        const files = soakFiles();
+        const lines = files[`updater/${name}`].split('\n');
+        const values = lines[5].split('\t');
+        assertEqual(values[column], '0', `${name}, column ${column}`);
+        values[column] = '';
+        lines[5] = values.join('\t');
+        files[`updater/${name}`] = lines.join('\n');
+        const result = summarize(files, ['--soak', '@']);
+        assertEqual(verdictOf(result, SWAP), 'FAIL', `${name}, column ${column}`);
+        assertEqual(result.status, 1, 'exit status');
+    }
+    // No row has a value: this is not an older folder.
+    const blank = extensionSoak({edit: text => text?.replace(/^\d.*$/gm, line =>
+        editSwap((values, i) => (values[i] = ''))(`${text.split('\n')[0]}\n${line}`).split('\n')[1])});
+    assertEqual(verdictOf(blank, 'data: extension: the swap of gnome-shell is known'), 'FAIL');
+    assertEqual(verdictOf(blank, HELPER_DATA), 'FAIL');
 });
 
 test('extension: data that did not come from NEPTUN gives a REVIEW line', () => {

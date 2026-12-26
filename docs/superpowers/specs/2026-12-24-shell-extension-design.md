@@ -329,8 +329,10 @@ the updater. The README tells the user to use one.
   without the extension. Pass:
   - the memory of `gnome-shell` passes the plateau rule of check 5 of the
     first design (section 7.4), with its limit of 2 units (16,200 KB);
-  - the memory of the helper: the largest anonymous + shmem PSS in the second half
-    of the run is at most 8,100 KB more than the largest in the first half. The
+  - the memory of the helper: the largest anonymous + shmem PSS + `SwapPss` in the
+    second half of the run is at most 8,100 KB more than the largest in the first
+    half. The PSS does not count the pages in swap, so both memory checks add
+    `SwapPss`. It does not count shmem pages in swap; the helper uses no shmem. The
     whole PSS also changes when another container of the same image starts or
     stops, so it is only information. No sample is taken during a draw;
   - the size of the runtime folder of the extension: the same limit;

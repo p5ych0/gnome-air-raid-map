@@ -629,8 +629,14 @@ test('extension: a helper that lives but does not poll any more gives a bad prob
 
 test('extension: gc.tsv shows if every wallpaper actor has a map, for this role only', () => {
     for (const covered of ['true', 'false'])
-        assertEqual(probeWith({updater: false, extension: true, covered}).gc[0].slice(24).join(), covered);
-    assertEqual(probeWith().gc[0].length, 24, 'columns of the updater');
+        assertEqual(probeWith({updater: false, extension: true, covered}).gc[0].slice(28).join(), covered);
+    assertEqual(probeWith().gc[0].length, 28, 'columns of the updater');
+});
+
+test('samples.tsv and each step of a probe have the SwapPss of gnome-shell', () => {
+    const {samples, gc} = probeWith();
+    assertTrue(/^\d+$/.test(samples[0][14]), `samples.tsv: ${samples[0].join()}`);
+    for (const column of [11, 16, 21, 26]) assertTrue(/^\d+$/.test(gc[0][column]), `gc.tsv, column ${column}: ${gc[0].join()}`);
 });
 
 test('extension: without the saved feeds, the sampler cannot see a poll, so the probe fails', () => {
@@ -642,13 +648,14 @@ test('extension: without the saved feeds, the sampler cannot see a poll, so the 
 test('extension: helper.tsv has one row for each helper process in the Shell service', () => {
     const {helper, helperPids, output} = probeWith({updater: false, extension: true, helpers: 2});
     assertEqual(helper[0].join(' '), '# epoch elapsed_s helper_pid helper_pss_kb helper_cpu_s helper_pss_anon_kb ' +
-        'helper_pss_shmem_kb poll_age_s feed_error runtime_kb',
+        'helper_pss_shmem_kb poll_age_s feed_error runtime_kb helper_swap_pss_kb',
         `output:\n${output}`);
     assertEqual(helper.slice(1).map(row => row[2]).sort().join(' '), helperPids.sort().join(' '), 'PIDs');
-    for (const [epoch, elapsed, , pss, cpu, anon, shmem, , , runtime] of helper.slice(1)) {
+    for (const [epoch, elapsed, , pss, cpu, anon, shmem, , , runtime, swap] of helper.slice(1)) {
         assertTrue(Number(epoch) > 1e9 && /^\d$/.test(elapsed), `time: ${epoch} ${elapsed}`);
         assertTrue(Number(anon) > 0 && Number(pss) > Number(anon), `PSS: ${pss}, anonymous part: ${anon}`);
         assertTrue(/^\d+$/.test(shmem), `shmem part: ${shmem}`);
+        assertTrue(/^\d+$/.test(swap), `SwapPss: ${swap}`);
         assertTrue(Number(runtime) > 0, `runtime folder: ${runtime}`);
         assertTrue(/^\d+\.\d\d$/.test(cpu), `CPU time: ${cpu}`);
     }

@@ -12,7 +12,9 @@
 #                and its children, such as the glycin image loaders), the line
 #                counts of journal.txt and shell-journal.txt, and write_bytes of
 #                gvfsd-metadata (/proc/<pid>/io; empty when it does not run): GIO
-#                writes a GVfs metadata entry when the updater renames its picture.
+#                writes a GVfs metadata entry when the updater renames its picture. The last
+#                column is the SwapPss of gnome-shell: no part of the PSS counts a page in
+#                swap. SwapPss counts anonymous pages only, not the shmem pages in swap.
 #   runs.tsv     every run of gnome-air-raid-map.service and of
 #                gnome-air-raid-map-failed.service that ended, from systemctl --user
 #                show: start time, result, exit status, run time, MemoryPeak,
@@ -59,7 +61,7 @@
 #                overlap", or both),
 #                gc_passes (the number of proven collections), trim (ok or fail) and
 #                trim_detail (the return value of malloc_trim, or the reason of the
-#                failure), PSS, anonymous PSS, shmem PSS and RSS of the four samples,
+#                failure), PSS, anonymous PSS, shmem PSS, RSS and SwapPss of the four samples,
 #                and the time of the last sample. The probe runs in the background: the
 #                sampler samples and polls as usual.
 #                The extension has no service. Its helper saves feeds.json after each poll,
@@ -71,9 +73,9 @@
 #   helper.tsv   only in the extension container, after each sample: one row for each helper
 #                process of the extension in the Shell service (PID, PSS, CPU time, the
 #                anonymous and shmem parts of the PSS), with the age of feeds.json, 1 if one
-#                of the feeds in it has an error (else 0; empty if it is not readable), and the size of the runtime folder
-#                of the extension. Without a helper, the row has the PID 0 and no values of
-#                the process. The sampler does not sample during a draw (see sample_helper).
+#                of the feeds in it has an error (else 0; empty if it is not readable), the size of
+#                the runtime folder of the extension, and the SwapPss of the process. Without a
+#                helper, the row has the PID 0 and no values of the process. The sampler does not sample during a draw (see sample_helper).
 #   journal.txt        the journalctl --user lines of the two units.
 #   shell-journal.txt  the journalctl --user lines of gnome-test-shell.service.
 #   journal-user-end.txt  the whole user journal, at the end.
@@ -113,10 +115,12 @@ journal_append() {
         "${@/#/--unit=}" >> "$OUT/$file" 2> /dev/null
 }
 
-# memory <pid>: PSS, its anonymous and shmem parts, and RSS, in KB, tab-separated.
+# memory <pid>: PSS, its anonymous and shmem parts, RSS, and SwapPss, in KB, tab-separated.
+# SwapPss stays empty if the file does not have it.
 memory() {
     awk '/^Pss:/ { p = $2 } /^Pss_Anon:/ { a = $2 } /^Pss_Shmem:/ { s = $2 } /^Rss:/ { r = $2 }
-        END { printf "%d\t%d\t%d\t%d", p, a, s, r }' "/proc/$1/smaps_rollup" 2> /dev/null || printf '\t\t\t'
+        /^SwapPss:/ { w = $2 } END { printf "%d\t%d\t%d\t%d\t%s", p, a, s, r, w }' \
+        "/proc/$1/smaps_rollup" 2> /dev/null || printf '\t\t\t\t'
 }
 
 shell_pid() {
@@ -309,7 +313,7 @@ feed_error() {
 # waits until the save is 5 s old, for 10 s at most, and reads again if a save came meanwhile.
 # After a save during the second read too, the sample has no row.
 sample_helper() {
-    local p id now age='' memory cpu rows feeds settled=0 try i
+    local p id now age='' memory swap cpu rows feeds settled=0 try i
     for try in 1 2; do
         for ((i = 0; ; i++)); do
             id=$(last_poll) now=$(date +%s)
@@ -323,11 +327,12 @@ sample_helper() {
         for p in $(cat "$CGROUPS$1/cgroup.procs" 2> /dev/null); do
             is_helper "$p" || continue
             memory=$(awk '/^Pss:/ { p = $2 } /^Pss_Anon:/ { a = $2 } /^Pss_Shmem:/ { s = $2 }
-                END { printf "%s\t%s\t%s", p, a, s }' "/proc/$p/smaps_rollup" 2> /dev/null)
+                /^SwapPss:/ { w = $2 } END { printf "%s\t%s\t%s\t%s", p, a, s, w }' "/proc/$p/smaps_rollup" 2> /dev/null)
             cpu=$(cpu_time "$p")
             # The process can end during the read. An empty value of a process that runs stays.
             is_helper "$p" || continue
-            rows+=("$p"$'\t'"${memory%%$'\t'*}"$'\t'"$cpu"$'\t'"${memory#*$'\t'}")
+            swap=${memory##*$'\t'} memory=${memory%$'\t'*}
+            rows+=("$p"$'\t'"${memory%%$'\t'*}"$'\t'"$cpu"$'\t'"${memory#*$'\t'}"$'\t'"$feeds"$'\t'"$swap")
         done
         if [ "$(last_poll)" = "$id" ]; then settled=1; break; fi
     done
@@ -335,22 +340,23 @@ sample_helper() {
         echo "$(date -Is) no helper sample: a poll came during both reads" >> "$OUT/sampler.log"
         return
     fi
-    [ ${#rows[@]} -gt 0 ] || rows=($'0\t\t\t\t')
+    [ ${#rows[@]} -gt 0 ] || rows=($'0\t\t\t\t\t'"$feeds"$'\t')
     for p in "${rows[@]}"; do
-        printf '%s\t%s\t%s\t%s\n' "$now" "$((now - start))" "$p" "$feeds" >> "$OUT/helper.tsv"
+        printf '%s\t%s\t%s\n' "$now" "$((now - start))" "$p" >> "$OUT/helper.tsv"
     done
 }
 
 sample() {
-    local now pid memory='' cpu='' cgroup group_pss=0 group_mem='' group_cpu='' p metadata journal_lines=''
+    local now pid memory='' swap cpu='' cgroup group_pss=0 group_mem='' group_cpu='' p metadata journal_lines=''
     now=$(date +%s)
     pid=$(shell_pid)
     if [ "$pid" -gt 0 ] && [ -r "/proc/$pid/stat" ]; then
         memory=$(memory "$pid")
         cpu=$(cpu_time "$pid")
     else
-        pid=0 memory=$'\t\t\t'
+        pid=0 memory=$'\t\t\t\t'
     fi
+    swap=${memory##*$'\t'} memory=${memory%$'\t'*}
     cgroup=$(user_show -p ControlGroup --value gnome-test-shell.service 2> /dev/null)
     if [ -n "$cgroup" ] && [ -d "$CGROUPS$cgroup" ]; then
         for p in $(cat "$CGROUPS$cgroup/cgroup.procs"); do
@@ -364,9 +370,9 @@ sample() {
     journal_append journal.txt "${UNITS[@]}"
     # Without a count, summarize.js knows that the journal is not complete.
     ! journal_append shell-journal.txt gnome-test-shell.service || journal_lines=$(wc -l < "$OUT/shell-journal.txt")
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$now" "$((now - start))" "$pid" "$memory" "$cpu" \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$now" "$((now - start))" "$pid" "$memory" "$cpu" \
         "$group_pss" "$group_mem" "$group_cpu" \
-        "$(wc -l < "$OUT/journal.txt")" "$journal_lines" "$metadata" >> "$OUT/samples.tsv"
+        "$(wc -l < "$OUT/journal.txt")" "$journal_lines" "$metadata" "$swap" >> "$OUT/samples.tsv"
     [ "$ROLE" != extension ] || sample_helper "${cgroup:-/none}"
 }
 
@@ -396,16 +402,16 @@ start=$(date +%s)
 end=$((start + seconds))
 printf '# %s\n' "$(printf '%s\t' epoch elapsed_s shell_pid shell_pss_kb shell_pss_anon_kb shell_pss_shmem_kb \
     shell_rss_kb shell_cpu_s group_pss_kb group_mem_bytes group_cpu_us journal_lines shell_journal_lines \
-    metadata_write_bytes)" \
+    metadata_write_bytes shell_swap_pss_kb)" \
     | sed 's/\t$//' > "$OUT/samples.tsv"
 printf '# start_epoch\tunit\tinvocation\tresult\tstatus\tseconds\tpeak_bytes\tswap_peak_bytes\tcpu_ns\n' > "$OUT/runs.tsv"
 printf '# %s\n' "$(printf '%s\t' epoch elapsed_s shell_pid collected gc_passes trim trim_detail \
-    {pss,anon,shmem,rss}_before_kb {pss,anon,shmem,rss}_gc1_kb {pss,anon,shmem,rss}_gc3_kb \
-    {pss,anon,shmem,rss}_trim_kb end_epoch)" | sed 's/\t$//' > "$OUT/gc.tsv"
+    {pss,anon,shmem,rss,swap}_before_kb {pss,anon,shmem,rss,swap}_gc1_kb \
+    {pss,anon,shmem,rss,swap}_gc3_kb {pss,anon,shmem,rss,swap}_trim_kb end_epoch)" | sed 's/\t$//' > "$OUT/gc.tsv"
 if [ "$ROLE" = extension ]; then
     sed -i 's/$/\tcovered/' "$OUT/gc.tsv"
     printf '# %s\n' "$(printf '%s\t' epoch elapsed_s helper_pid helper_pss_kb helper_cpu_s helper_pss_anon_kb \
-        helper_pss_shmem_kb poll_age_s feed_error runtime_kb)" | sed 's/\t$//' > "$OUT/helper.tsv"
+        helper_pss_shmem_kb poll_age_s feed_error runtime_kb helper_swap_pss_kb)" | sed 's/\t$//' > "$OUT/helper.tsv"
 fi
 : > "$OUT/journal.txt"
 : > "$OUT/shell-journal.txt"
