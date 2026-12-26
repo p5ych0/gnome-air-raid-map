@@ -74,8 +74,9 @@ export function parseSnapshot(payload, oblasts, raions) {
     for (const kind of ["raions", "oblasts"]) {
         const geometry = kind === "raions" ? raions : oblasts;
         for (const entry of payload[kind]) {
-            if (!entry || typeof entry.key !== "string" || !geometry.keys["@" + entry.key])
-                throw new Error("Alert region missing from map boundaries");
+            if (!entry || typeof entry.key !== "string") throw new Error("Invalid alert region");
+            if (!geometry.keys["@" + entry.key])
+                throw new Error(`Alert region missing from map boundaries: ${kind} "${entry.key.slice(0, 60)}"`);
             const level = entry.level === undefined ? "red" : entry.level;
             if (level !== "red" && level !== "yellow") throw new Error("Unknown alert level");
             const key = "@" + entry.key;

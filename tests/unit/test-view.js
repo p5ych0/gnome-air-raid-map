@@ -232,7 +232,7 @@ test('endpoints have independent freshness and recovery', () => {
 
 test('alerts with a key outside the boundaries keep the last valid alerts', () => {
     const rejected = acceptAlerts(fresh, {oblasts: [{key: 'gone'}], raions: []}, geometry, now + 1000);
-    assertEqual(rejected.error, 'Alert region missing from map boundaries');
+    assertEqual(rejected.error, 'Alert region missing from map boundaries: oblasts "gone"');
     assertEqual(rejected.payload, fresh.payload);
     assertEqual(rejected.lastSuccess, now);
     const v = view(rejected, freshThreats, 'updated', now + 1000);
