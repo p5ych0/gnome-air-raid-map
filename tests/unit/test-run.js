@@ -263,7 +263,7 @@ test('invalid alerts keep the last valid alerts', () => withRun(async ({server, 
     const second = await once({now: now + 20000});
     assertEqual(second.drew, true);
     const state = readJson(paths.statePath, null);
-    assertEqual(state.alerts.error, 'Alert region missing from map boundaries');
+    assertEqual(state.alerts.error, 'Alert region missing from map boundaries: oblasts "elsewhere"');
     assertDeepEqual(state.alerts.payload, ALERTS);
 }));
 
