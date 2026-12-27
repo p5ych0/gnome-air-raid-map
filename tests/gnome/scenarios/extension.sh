@@ -45,12 +45,18 @@ red_at_alert() {
 
 # The alerts go away, so the helper writes other pixels to the same files.
 new_data() {
-    local file
+    local file try
     shell_eval 'test.last = {}; test.isCurrent = false; true' > /dev/null
     for file in "$FIXTURE"/alerts-?.json; do echo '{"oblasts": [], "raions": []}' > "$file"; done
-    wait_pictures "$1" && desktop_shows_map new-data || return 1
-    echo "# new data: red $(red_at_alert layout-4) with the alert, $(red_at_alert new-data) without it"
-    [ "$(red_at_alert layout-4)" -gt 150 ] && [ "$(red_at_alert new-data)" -lt 100 ]
+    # A poll that started before the change can still give a picture with the old alerts.
+    for try in 1 2 3 4 5 6; do
+        wait_pictures "$1" && desktop_shows_map new-data || return 1
+        echo "# new data: red $(red_at_alert layout-4) with the alert, $(red_at_alert new-data) without it (try $try)"
+        [ "$(red_at_alert layout-4)" -gt 150 ] || return 1
+        [ "$(red_at_alert new-data)" -lt 100 ] && return
+        sleep 2
+    done
+    return 1
 }
 
 # addCorners fails after its first signal handler: the extension is on, and has the maps.
