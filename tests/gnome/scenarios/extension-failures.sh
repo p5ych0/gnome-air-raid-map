@@ -98,8 +98,8 @@ banner_comes() { wait_shell 12 'test.isWarned()' && banner_on_screen "$1"; }
 
 # map_comes_back <name>: {} of a helper removes the banner.
 map_comes_back() {
-    wait_shell 20 'test.isCurrent && test.isCovered() && test.banners().length === 0' &&
-        desktop_shows_map "map-$1"
+    wait_shell 20 'test.isCurrent && test.messages().every(Boolean) && test.isCovered() &&
+        test.banners().length === 0' && desktop_shows_map "map-$1"
 }
 
 forget_pictures() { shell_eval 'test.last = {}; test.isCurrent = false; true' > /dev/null; }
@@ -128,6 +128,9 @@ start_shell 1920x1080 1080x1920 || exit 1
 prepare_shell || exit 1
 
 start_extension || exit 1
+check 'start: a map without a redraw' wait_shell 20 'test.isCovered()'
+# The helper can send a picture before "record", so it sends all of them again.
+send_redraw
 check 'start: the map' map_comes_back start
 # 120 s in all, with a {} in the middle.
 skip_seconds 60
