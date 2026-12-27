@@ -128,6 +128,7 @@ start_shell 1920x1080 1080x1920 || exit 1
 prepare_shell || exit 1
 
 start_extension || exit 1
+check 'start: a map without a redraw' wait_shell 20 'test.isCovered()'
 # The helper can send a picture before "record", so it sends all of them again.
 send_redraw
 check 'start: the map' map_comes_back start
